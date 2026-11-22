@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, ProviderAuthStatus } from '@/shared/types';
 import AgentCategoryContentSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryContentSection';
 import AgentCategoryTabsSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryTabsSection';
+import { getUnsavedInstructionsProvider } from '@/modules/settings/hooks/useInstructionsLeaveGuard';
 import AgentSelectorSection from '@/modules/settings/tabs/agents-settings/sections/AgentSelectorSection';
 
 type ProviderAuthStatusByProvider = Record<AgentProvider, ProviderAuthStatus>;
@@ -17,6 +18,7 @@ type AgentsSettingsTabProps = {
   codexPermissionMode: CodexPermissionMode;
   onCodexPermissionModeChange: (value: CodexPermissionMode) => void;
   projects: AgentSettingsProject[];
+  requestLeave: (action: () => void) => void;
 };
 
 /** Rendered by Settings for the "agents" tab, hosting per-provider account, model visibility, permission, MCP and skill settings. */
@@ -30,14 +32,16 @@ export default function AgentsSettingsTab({
   codexPermissionMode,
   onCodexPermissionModeChange,
   projects,
+  requestLeave,
 }: AgentsSettingsTabProps) {
-  const [selectedAgent, setSelectedAgent] = useState<AgentProvider>('claude');
-  const [selectedCategory, setSelectedCategory] = useState<AgentCategory>('account');
-  const visibleCategories = useMemo<AgentCategory[]>(() => (
-    selectedAgent === 'opencode'
-      ? ['account', 'models', 'permissions', 'mcp']
-      : ['account', 'models', 'permissions', 'mcp', 'skills']
-  ), [selectedAgent]);
+  // Both start on an unsaved instructions draft, so it stays in view when a breakpoint change remounts Settings.
+  const [selectedAgent, setSelectedAgent] = useState<AgentProvider>(() => getUnsavedInstructionsProvider() ?? 'claude');
+  const [selectedCategory, setSelectedCategory] = useState<AgentCategory>(() => (getUnsavedInstructionsProvider() ? 'instructions' : 'account'));
+  const visibleCategories = useMemo<AgentCategory[]>(() => {
+    if (selectedAgent === 'opencode') return ['account', 'models', 'permissions', 'mcp'];
+    if (selectedAgent === 'cursor') return ['account', 'models', 'permissions', 'mcp', 'skills'];
+    return ['account', 'models', 'permissions', 'instructions', 'mcp', 'skills'];
+  }, [selectedAgent]);
 
   const visibleAgents = useMemo<AgentProvider[]>(() => {
     return ['claude', 'cursor', 'codex', 'opencode'];
@@ -79,7 +83,9 @@ export default function AgentsSettingsTab({
       <AgentSelectorSection
         agents={visibleAgents}
         selectedAgent={selectedAgent}
-        onSelectAgent={setSelectedAgent}
+        onSelectAgent={(agent) => {
+          if (agent !== selectedAgent) requestLeave(() => setSelectedAgent(agent));
+        }}
         agentContextById={agentContextById}
       />
 
@@ -88,7 +94,9 @@ export default function AgentsSettingsTab({
           categories={visibleCategories}
           selectedAgent={selectedAgent}
           selectedCategory={selectedCategory}
-          onSelectCategory={setSelectedCategory}
+          onSelectCategory={(category) => {
+            if (category !== selectedCategory) requestLeave(() => setSelectedCategory(category));
+          }}
         />
 
         <AgentCategoryContentSection

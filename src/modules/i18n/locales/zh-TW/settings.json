@@ -4,8 +4,33 @@
     "models": "模型",
     "account": "帳戶",
     "permissions": "權限",
+    "instructions": "全域提示詞",
     "mcpServers": "MCP 伺服器",
     "appearance": "外觀"
+  },
+  "instructions": {
+    "title": "全域提示詞",
+    "description": "對所有專案生效。",
+    "placeholder": "寫下每次工作階段都要遵守的要求，例如：一律用繁體中文回覆。",
+    "loading": "正在讀取…",
+    "loadFailed": "無法讀取檔案。",
+    "retry": "重試",
+    "effect": "變更對新工作階段生效。",
+    "missing": "檔案尚不存在，儲存時會自動建立。",
+    "unsaved": "有未儲存的變更",
+    "saving": "正在儲存…",
+    "saved": "已儲存，新工作階段生效。",
+    "saveFailed": "儲存失敗，內容仍保留在這裡。",
+    "save": "儲存",
+    "conflict": "檔案已在別處被修改。載入最新版本會遺失你的變更。",
+    "loadLatest": "載入最新版本",
+    "overwrite": "用我的覆蓋",
+    "leave": {
+      "title": "放棄未儲存的變更？",
+      "description": "全域提示詞尚未儲存。",
+      "keep": "繼續編輯",
+      "discard": "放棄變更"
+    }
   },
   "models": {
     "title": "對話中顯示的模型",

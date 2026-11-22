@@ -3,8 +3,33 @@
   "tabs": {
     "account": "Compte",
     "permissions": "Permissions",
+    "instructions": "Instructions",
     "mcpServers": "Serveurs MCP",
     "appearance": "Apparence"
+  },
+  "instructions": {
+    "title": "Instructions globales",
+    "description": "S’appliquent à tous les projets.",
+    "placeholder": "Écrivez ce que chaque session doit respecter, par exemple : toujours répondre en français.",
+    "loading": "Chargement…",
+    "loadFailed": "Impossible de lire le fichier.",
+    "retry": "Réessayer",
+    "effect": "Les modifications s’appliquent aux nouvelles sessions.",
+    "missing": "Le fichier n’existe pas encore. Il sera créé à l’enregistrement.",
+    "unsaved": "Modifications non enregistrées",
+    "saving": "Enregistrement…",
+    "saved": "Enregistré. S’applique aux nouvelles sessions.",
+    "saveFailed": "Échec de l’enregistrement. Votre texte est conservé.",
+    "save": "Enregistrer",
+    "conflict": "Le fichier a été modifié ailleurs. Charger la dernière version annule vos modifications.",
+    "loadLatest": "Charger la dernière",
+    "overwrite": "Remplacer par la mienne",
+    "leave": {
+      "title": "Abandonner les modifications ?",
+      "description": "Les instructions globales n’ont pas été enregistrées.",
+      "keep": "Continuer l’édition",
+      "discard": "Abandonner"
+    }
   },
   "account": {
     "title": "Compte",

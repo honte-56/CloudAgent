@@ -3,8 +3,33 @@
   "tabs": {
     "account": "Konto",
     "permissions": "Berechtigungen",
+    "instructions": "Anweisungen",
     "mcpServers": "MCP-Server",
     "appearance": "Darstellung"
+  },
+  "instructions": {
+    "title": "Globale Anweisungen",
+    "description": "Gilt für alle Projekte.",
+    "placeholder": "Schreiben Sie, was jede Sitzung befolgen soll, zum Beispiel: immer auf Deutsch antworten.",
+    "loading": "Wird geladen…",
+    "loadFailed": "Datei kann nicht gelesen werden.",
+    "retry": "Erneut versuchen",
+    "effect": "Änderungen gelten für neue Sitzungen.",
+    "missing": "Die Datei existiert noch nicht. Sie wird beim Speichern erstellt.",
+    "unsaved": "Nicht gespeicherte Änderungen",
+    "saving": "Wird gespeichert…",
+    "saved": "Gespeichert. Gilt für neue Sitzungen.",
+    "saveFailed": "Speichern fehlgeschlagen. Ihr Text bleibt erhalten.",
+    "save": "Speichern",
+    "conflict": "Die Datei wurde anderswo geändert. Beim Laden der neuesten Version gehen Ihre Änderungen verloren.",
+    "loadLatest": "Neueste laden",
+    "overwrite": "Mit meiner Version überschreiben",
+    "leave": {
+      "title": "Nicht gespeicherte Änderungen verwerfen?",
+      "description": "Die globalen Anweisungen wurden nicht gespeichert.",
+      "keep": "Weiter bearbeiten",
+      "discard": "Verwerfen"
+    }
   },
   "account": {
     "title": "Konto",

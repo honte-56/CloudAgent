@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { ProviderLoginModal } from '@/modules/provider-auth';
 import { Button } from '@/shared/ui';
+import DiscardInstructionsDialog from '@/modules/settings/DiscardInstructionsDialog';
 import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
 import ProjectsSettingsTab from '@/modules/settings/tabs/ProjectsSettingsTab';
@@ -16,6 +17,7 @@ import NotificationsSettingsTab from '@/modules/settings/tabs/NotificationsSetti
 import TasksSettingsTab from '@/modules/settings/tabs/tasks-settings/TasksSettingsTab';
 import { PluginSettingsTab } from '@/modules/plugins';
 import AboutTab from '@/modules/settings/tabs/AboutTab';
+import { useInstructionsLeaveGuard } from '@/modules/settings/hooks/useInstructionsLeaveGuard';
 import { useSettingsController } from '@/modules/settings/hooks/useSettingsController';
 import { useWebPush } from '@/modules/settings/hooks/useWebPush';
 import type { AgentSettingsProject } from '@/shared/types';
@@ -70,6 +72,9 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     isOpen,
     initialTab
   });
+
+  const { confirmationOpen, requestLeave, confirmLeave, cancelLeave } = useInstructionsLeaveGuard();
+  const requestClose = useCallback(() => requestLeave(onClose), [onClose, requestLeave]);
 
   const {
     permission: pushPermission,
@@ -149,14 +154,14 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
       if (event.key !== 'Escape' || document.querySelector('[data-escape-layer]')) {
         return;
       }
-      onClose();
+      requestClose();
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, requestClose]);
 
   // A click only counts as "outside" when it both started and ended on the backdrop:
   // releasing on the backdrop after selecting text inside the panel must not close it.
@@ -171,10 +176,10 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
       const startedOnBackdrop = backdropMouseDownRef.current;
       backdropMouseDownRef.current = false;
       if (startedOnBackdrop && event.target === event.currentTarget) {
-        onClose();
+        requestClose();
       }
     },
-    [onClose]
+    [requestClose]
   );
 
   if (!isOpen) {
@@ -206,7 +211,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
             <Button
               variant="ghost"
               size="sm"
-              onClick={onClose}
+              onClick={requestClose}
               className="h-10 w-10 touch-manipulation rounded-full bg-muted p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <X className="h-5 w-5" />
@@ -216,7 +221,12 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
 
         {/* Body: sidebar + content */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
-          <SettingsSidebar activeTab={activeTab} onChange={setActiveTab} />
+          <SettingsSidebar
+            activeTab={activeTab}
+            onChange={(tab) => {
+              if (tab !== activeTab) requestLeave(() => setActiveTab(tab));
+            }}
+          />
 
           {/* Content */}
           <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
@@ -246,6 +256,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
                   codexPermissionMode={codexPermissionMode}
                   onCodexPermissionModeChange={setCodexPermissionMode}
                   projects={projects}
+                  requestLeave={requestLeave}
                 />
               )}
 
@@ -282,6 +293,8 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
           </main>
         </div>
       </div>
+
+      <DiscardInstructionsDialog open={confirmationOpen} onConfirm={confirmLeave} onCancel={cancelLeave} />
 
       <ProviderLoginModal
         key={loginProvider || 'claude'}

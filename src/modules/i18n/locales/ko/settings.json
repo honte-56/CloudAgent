@@ -3,9 +3,34 @@
   "tabs": {
     "account": "계정",
     "permissions": "권한",
+    "instructions": "전역 지침",
     "mcpServers": "MCP 서버",
     "skills": "스킬",
     "appearance": "외관"
+  },
+  "instructions": {
+    "title": "전역 지침",
+    "description": "모든 프로젝트에 적용됩니다.",
+    "placeholder": "모든 세션에서 따를 내용을 적으세요. 예: 항상 한국어로 답하기.",
+    "loading": "불러오는 중…",
+    "loadFailed": "파일을 읽을 수 없습니다.",
+    "retry": "다시 시도",
+    "effect": "변경 사항은 새 세션에 적용됩니다.",
+    "missing": "파일이 아직 없습니다. 저장하면 만들어집니다.",
+    "unsaved": "저장하지 않은 변경 사항",
+    "saving": "저장 중…",
+    "saved": "저장했습니다. 새 세션에 적용됩니다.",
+    "saveFailed": "저장하지 못했습니다. 입력한 내용은 남아 있습니다.",
+    "save": "저장",
+    "conflict": "파일이 다른 곳에서 변경되었습니다. 최신 버전을 불러오면 편집 내용이 사라집니다.",
+    "loadLatest": "최신 버전 불러오기",
+    "overwrite": "내 내용으로 덮어쓰기",
+    "leave": {
+      "title": "저장하지 않은 변경 사항을 버릴까요?",
+      "description": "전역 지침이 저장되지 않았습니다.",
+      "keep": "계속 편집",
+      "discard": "버리기"
+    }
   },
   "account": {
     "title": "계정",

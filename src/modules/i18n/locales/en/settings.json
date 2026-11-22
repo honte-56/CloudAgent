@@ -4,9 +4,34 @@
     "models": "Models",
     "account": "Account",
     "permissions": "Permissions",
+    "instructions": "Instructions",
     "mcpServers": "MCP Servers",
     "skills": "Skills",
     "appearance": "Appearance"
+  },
+  "instructions": {
+    "title": "Global instructions",
+    "description": "Applies to all projects.",
+    "placeholder": "Write what every session should follow, for example: always reply in English.",
+    "loading": "Loading…",
+    "loadFailed": "Unable to read the file.",
+    "retry": "Retry",
+    "effect": "Changes apply to new sessions.",
+    "missing": "The file doesn't exist yet. Saving will create it.",
+    "unsaved": "Unsaved changes",
+    "saving": "Saving…",
+    "saved": "Saved. Applies to new sessions.",
+    "saveFailed": "Couldn't save. Your text is still here.",
+    "save": "Save",
+    "conflict": "The file was changed elsewhere. Loading the latest version discards your edits.",
+    "loadLatest": "Load latest",
+    "overwrite": "Overwrite with mine",
+    "leave": {
+      "title": "Discard unsaved changes?",
+      "description": "Your global instructions haven't been saved.",
+      "keep": "Keep editing",
+      "discard": "Discard"
+    }
   },
   "models": {
     "title": "Models shown in chat",

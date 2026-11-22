@@ -3,9 +3,34 @@
   "tabs": {
     "account": "Účet",
     "permissions": "Oprávnění",
+    "instructions": "Pokyny",
     "mcpServers": "MCP servery",
     "skills": "Skilly",
     "appearance": "Vzhled"
+  },
+  "instructions": {
+    "title": "Globální pokyny",
+    "description": "Platí pro všechny projekty.",
+    "placeholder": "Napište, čím se má řídit každá relace, například: vždy odpovídej česky.",
+    "loading": "Načítání…",
+    "loadFailed": "Soubor nelze přečíst.",
+    "retry": "Zkusit znovu",
+    "effect": "Změny se projeví v nových relacích.",
+    "missing": "Soubor zatím neexistuje. Vytvoří se při uložení.",
+    "unsaved": "Neuložené změny",
+    "saving": "Ukládání…",
+    "saved": "Uloženo. Platí pro nové relace.",
+    "saveFailed": "Uložení se nezdařilo. Text zde zůstává.",
+    "save": "Uložit",
+    "conflict": "Soubor byl změněn jinde. Načtením nejnovější verze přijdete o své úpravy.",
+    "loadLatest": "Načíst nejnovější",
+    "overwrite": "Přepsat mou verzí",
+    "leave": {
+      "title": "Zahodit neuložené změny?",
+      "description": "Globální pokyny nebyly uloženy.",
+      "keep": "Pokračovat v úpravách",
+      "discard": "Zahodit"
+    }
   },
   "account": {
     "title": "Účet",

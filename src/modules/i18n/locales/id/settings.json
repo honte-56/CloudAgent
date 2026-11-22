@@ -3,9 +3,34 @@
   "tabs": {
     "account": "Akun",
     "permissions": "Izin",
+    "instructions": "Instruksi",
     "mcpServers": "Server MCP",
     "skills": "Skills",
     "appearance": "Tampilan"
+  },
+  "instructions": {
+    "title": "Instruksi global",
+    "description": "Berlaku untuk semua proyek.",
+    "placeholder": "Tulis hal yang harus diikuti setiap sesi, misalnya: selalu balas dalam bahasa Indonesia.",
+    "loading": "Memuat…",
+    "loadFailed": "File tidak dapat dibaca.",
+    "retry": "Coba lagi",
+    "effect": "Perubahan berlaku untuk sesi baru.",
+    "missing": "File belum ada. File akan dibuat saat disimpan.",
+    "unsaved": "Perubahan belum disimpan",
+    "saving": "Menyimpan…",
+    "saved": "Tersimpan. Berlaku untuk sesi baru.",
+    "saveFailed": "Gagal menyimpan. Teks Anda masih di sini.",
+    "save": "Simpan",
+    "conflict": "File diubah di tempat lain. Memuat versi terbaru akan membuang perubahan Anda.",
+    "loadLatest": "Muat terbaru",
+    "overwrite": "Timpa dengan versi saya",
+    "leave": {
+      "title": "Buang perubahan yang belum disimpan?",
+      "description": "Instruksi global belum disimpan.",
+      "keep": "Lanjut mengedit",
+      "discard": "Buang"
+    }
   },
   "account": {
     "title": "Akun",

@@ -5,7 +5,7 @@ import {
 } from '@/shared/authToken';
 
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
-import type { SessionMessagesRequestOptions } from '@/shared/types';
+import type { GlobalInstructionsProvider, SessionMessagesRequestOptions } from '@/shared/types';
 
 // Headers are a plain record rather than the full `HeadersInit` union so the
 // defaults below can be merged with a caller's headers by spreading.
@@ -536,6 +536,10 @@ export const api = {
       get(`/api/providers/${encodeURIComponent(provider)}/cli`),
     updateCli: (provider: string) =>
       post(`/api/providers/${encodeURIComponent(provider)}/cli/update`),
+    instructions: (provider: GlobalInstructionsProvider) =>
+      get(`/api/providers/${provider}/instructions`),
+    saveInstructions: (provider: GlobalInstructionsProvider, input: { content: string; expectedVersion: string | null }) =>
+      put(`/api/providers/${provider}/instructions`, input),
     claudeSettingsPermissions: () => get('/api/providers/claude/settings-permissions'),
 
     models: (provider: string, refresh = false) => get(`/api/providers/${encodeURIComponent(provider)}/models${refresh ? '?refresh=true' : ''}`),

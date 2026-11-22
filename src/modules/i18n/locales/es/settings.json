@@ -3,9 +3,34 @@
   "tabs": {
     "account": "Cuenta",
     "permissions": "Permisos",
+    "instructions": "Instrucciones",
     "mcpServers": "Servidores MCP",
     "skills": "Skills",
     "appearance": "Apariencia"
+  },
+  "instructions": {
+    "title": "Instrucciones globales",
+    "description": "Se aplican a todos los proyectos.",
+    "placeholder": "Escribe lo que debe seguir cada sesión, por ejemplo: responde siempre en español.",
+    "loading": "Cargando…",
+    "loadFailed": "No se pudo leer el archivo.",
+    "retry": "Reintentar",
+    "effect": "Los cambios se aplican a las sesiones nuevas.",
+    "missing": "El archivo aún no existe. Se creará al guardar.",
+    "unsaved": "Cambios sin guardar",
+    "saving": "Guardando…",
+    "saved": "Guardado. Se aplica a las sesiones nuevas.",
+    "saveFailed": "No se pudo guardar. Tu texto sigue aquí.",
+    "save": "Guardar",
+    "conflict": "El archivo se modificó en otro lugar. Cargar la última versión descarta tus cambios.",
+    "loadLatest": "Cargar la última",
+    "overwrite": "Sobrescribir con la mía",
+    "leave": {
+      "title": "¿Descartar los cambios sin guardar?",
+      "description": "Las instrucciones globales no se han guardado.",
+      "keep": "Seguir editando",
+      "discard": "Descartar"
+    }
   },
   "account": {
     "title": "Cuenta",

@@ -3,8 +3,33 @@
   "tabs": {
     "account": "Hesap",
     "permissions": "İzinler",
+    "instructions": "Talimatlar",
     "mcpServers": "MCP Sunucuları",
     "appearance": "Görünüm"
+  },
+  "instructions": {
+    "title": "Genel talimatlar",
+    "description": "Tüm projelerde geçerlidir.",
+    "placeholder": "Her oturumun uyması gerekenleri yazın, örneğin: her zaman Türkçe yanıtla.",
+    "loading": "Yükleniyor…",
+    "loadFailed": "Dosya okunamadı.",
+    "retry": "Yeniden dene",
+    "effect": "Değişiklikler yeni oturumlarda geçerli olur.",
+    "missing": "Dosya henüz yok. Kaydedince oluşturulur.",
+    "unsaved": "Kaydedilmemiş değişiklikler",
+    "saving": "Kaydediliyor…",
+    "saved": "Kaydedildi. Yeni oturumlarda geçerli olur.",
+    "saveFailed": "Kaydedilemedi. Metniniz burada duruyor.",
+    "save": "Kaydet",
+    "conflict": "Dosya başka bir yerde değiştirildi. En son sürümü yüklemek düzenlemelerinizi siler.",
+    "loadLatest": "En sonu yükle",
+    "overwrite": "Benimkiyle değiştir",
+    "leave": {
+      "title": "Kaydedilmemiş değişiklikler atılsın mı?",
+      "description": "Genel talimatlar kaydedilmedi.",
+      "keep": "Düzenlemeye devam et",
+      "discard": "At"
+    }
   },
   "account": {
     "title": "Hesap",

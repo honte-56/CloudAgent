@@ -2,6 +2,7 @@ import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSetting
 import { McpServers } from '@/modules/mcp';
 import { ProviderSkills } from '@/modules/skills';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
+import InstructionsContent from '@/modules/settings/tabs/agents-settings/sections/content/InstructionsContent';
 import ModelsContent from '@/modules/settings/tabs/agents-settings/sections/content/ModelsContent';
 import PermissionsContent from '@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent';
 
@@ -85,6 +86,10 @@ export default function AgentCategoryContentSection({
           permissionMode={codexPermissionMode}
           onPermissionModeChange={onCodexPermissionModeChange}
         />
+      )}
+
+      {selectedCategory === 'instructions' && (selectedAgent === 'claude' || selectedAgent === 'codex') && (
+        <InstructionsContent key={selectedAgent} provider={selectedAgent} />
       )}
 
       {selectedCategory === 'mcp' && (

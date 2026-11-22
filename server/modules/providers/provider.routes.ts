@@ -6,6 +6,7 @@ import { providerRuntimeService } from '@/modules/providers/services/provider-ru
 import { sessionExecutionService } from '@/modules/providers/services/session-execution.service.js';
 
 import { providerAuthService } from '@/modules/providers/services/provider-auth.service.js';
+import { globalInstructionsService } from '@/modules/providers/services/global-instructions.service.js';
 import { claudeSettingsPermissionsService } from '@/modules/providers/services/claude-settings-permissions.service.js';
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
 import { providerCliService } from '@/modules/providers/services/provider-cli.service.js';
@@ -819,6 +820,30 @@ router.post(
     ));
   }),
 );
+
+// The global editor supports only these two providers; request paths never reach the service.
+const parseInstructionsProvider = (value: unknown) => {
+  const provider = readPathParam(value, 'provider');
+  if (provider !== 'claude' && provider !== 'codex') {
+    throw new AppError('Global instructions support only claude and codex.', { code: 'INVALID_PROVIDER', statusCode: 400 });
+  }
+  return provider;
+};
+
+router.get('/:provider/instructions', asyncHandler(async (req, res) => {
+  const provider = parseInstructionsProvider(req.params.provider);
+  res.json(createApiSuccessResponse(await globalInstructionsService.read(provider)));
+}));
+
+router.put('/:provider/instructions', asyncHandler(async (req, res) => {
+  const provider = parseInstructionsProvider(req.params.provider);
+  const body = req.body as Record<string, unknown> | null;
+  if (!body || typeof body.content !== 'string'
+    || !(body.expectedVersion === null || typeof body.expectedVersion === 'string')) {
+    throw new AppError('Expected string content and a string version or null.', { code: 'INVALID_INSTRUCTIONS_INPUT', statusCode: 400 });
+  }
+  res.json(createApiSuccessResponse(await globalInstructionsService.save(provider, body.content, body.expectedVersion)));
+}));
 
 // ----------------- Skills routes -----------------
 router.get(

@@ -521,14 +521,14 @@ test('the CLI update route refuses while that provider is busy in a session', as
   // A session held open for background work counts as busy, like a running
   // chat: replacing the CLI under it could break the work it is still doing.
   const realListProviders = providerRegistry.listProviders;
-  providerRegistry.listProviders = () => [{
-    id: 'claude',
-    runtime: { listBackgroundWork: () => [{ sessionId: 'held-session', tasks: [] }] },
-  } as unknown as IProvider];
+  providerRegistry.listProviders = () => (['claude', 'codex'] as const).map((id) => ({
+    id,
+    runtime: { listBackgroundWork: () => [{ sessionId: `held-${id}-session`, tasks: [] }] },
+  } as unknown as IProvider));
 
-  // The route runs the real service, so the CLI it would update is a stub that
-  // only logs its calls: if the busy guard ever broke, this test must not run
-  // `claude update` on the developer's own install.
+  // The route runs the real service, and both CLIs are installed separately, so
+  // each resolves to a stub that only logs its calls: whatever the route does,
+  // this test must never run `claude update` or `codex update` on the host.
   const cliDirectory = await mkdtemp(path.join(os.tmpdir(), 'provider-routes-cli-'));
   const callLog = path.join(cliDirectory, 'calls.log');
   const stubPath = path.join(cliDirectory, process.platform === 'win32' ? 'claude.cmd' : 'claude');
@@ -541,24 +541,19 @@ test('the CLI update route refuses while that provider is busy in a session', as
   );
   await chmod(stubPath, 0o755);
   const previousCliPath = process.env.CLAUDE_CLI_PATH;
+  const previousCodexPath = process.env.CLOUDCLI_CODEX_PATH;
   process.env.CLAUDE_CLI_PATH = stubPath;
+  process.env.CLOUDCLI_CODEX_PATH = stubPath;
 
   try {
     await withProviderServer(async (baseUrl) => {
-      const busy = await fetch(`${baseUrl}/api/providers/claude/cli/update`, { method: 'POST' });
-      const busyPayload = await busy.json() as { error: { code: string } };
-      assert.equal(busy.status, 409);
-      assert.equal(busyPayload.error.code, 'PROVIDER_CLI_BUSY');
-      assert.equal(await readFile(callLog, 'utf8'), '', 'a refused update never runs the CLI');
-
-      // Codex ships with CloudAgent: nothing to update, and the status says why.
-      const codex = await fetch(`${baseUrl}/api/providers/codex/cli/update`, { method: 'POST' });
-      assert.equal(codex.status, 400);
-      const codexStatus = await fetch(`${baseUrl}/api/providers/codex/cli`);
-      const codexPayload = await codexStatus.json() as { data: { updateUnavailableReason: string; updateCommand: null } };
-      assert.equal(codexStatus.status, 200);
-      assert.equal(codexPayload.data.updateUnavailableReason, 'bundled');
-      assert.equal(codexPayload.data.updateCommand, null);
+      for (const provider of ['claude', 'codex']) {
+        const busy = await fetch(`${baseUrl}/api/providers/${provider}/cli/update`, { method: 'POST' });
+        const busyPayload = await busy.json() as { error: { code: string } };
+        assert.equal(busy.status, 409);
+        assert.equal(busyPayload.error.code, 'PROVIDER_CLI_BUSY');
+        assert.equal(await readFile(callLog, 'utf8'), '', 'a refused update never runs the CLI');
+      }
     });
   } finally {
     providerRegistry.listProviders = realListProviders;
@@ -566,6 +561,11 @@ test('the CLI update route refuses while that provider is busy in a session', as
       delete process.env.CLAUDE_CLI_PATH;
     } else {
       process.env.CLAUDE_CLI_PATH = previousCliPath;
+    }
+    if (previousCodexPath === undefined) {
+      delete process.env.CLOUDCLI_CODEX_PATH;
+    } else {
+      process.env.CLOUDCLI_CODEX_PATH = previousCodexPath;
     }
     await rm(cliDirectory, { recursive: true, force: true });
   }

@@ -1377,6 +1377,7 @@ export type FileTreeStats = {
   mtime: Date;
   mode: number;
   isDirectory(): boolean;
+  isFile(): boolean;
   isSymbolicLink(): boolean;
 };
 
@@ -1507,6 +1508,15 @@ export type FileTreeServices = {
     path: string;
     message: string;
   }>;
+  /** Immediate visible children of a project directory, with a bounded continuation offset. */
+  listDirectoryPage(projectId: string, directory: string, offset: number, search: string, signal?: AbortSignal): Promise<{
+    files: FileTreeNode[];
+    nextOffset: number | null;
+  }>;
+  /** Mint a temporary, read-only capability for one playable file. */
+  createVideoPreview(projectId: string, filePath: string): Promise<string>;
+  /** Resolve a live preview capability before serving each byte-range request. */
+  resolveVideoPreview(ticket: string): Promise<{ path: string; contentType: string }>;
   listProjectFiles(
     projectId: string,
     options?: { respectGitignore: boolean },

@@ -1,2 +1,2 @@
 // fileTreeRoutes: used by the server entrypoint to mount the complete authenticated File Tree API at `/api/file-tree`.
-export { fileTreeRoutes } from '@/modules/file-tree/file-tree.module.js';
+export { fileTreeRoutes, videoPreviewRoutes } from '@/modules/file-tree/file-tree.module.js';

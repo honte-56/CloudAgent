@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import express, { type RequestHandler } from 'express';
 
-import { createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
+import { createFileTreeRouter, createVideoPreviewRouter } from '@/modules/file-tree/file-tree.routes.js';
 import type { FileTreeServices } from '@/shared/types.js';
 
 function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTreeServices {
@@ -20,6 +23,9 @@ function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTree
     openFile: unexpectedOperation,
     statFiles: unexpectedOperation,
     saveTextFile: unexpectedOperation,
+    listDirectoryPage: unexpectedOperation,
+    createVideoPreview: unexpectedOperation,
+    resolveVideoPreview: unexpectedOperation,
     listProjectFiles: unexpectedOperation,
     createEntry: unexpectedOperation,
     renameEntry: unexpectedOperation,
@@ -37,6 +43,7 @@ async function withFileTreeServer(
 ): Promise<void> {
   const app = express();
   app.use(express.json());
+  app.use('/api/file-tree/video', createVideoPreviewRouter(services, { error: () => undefined }));
   app.use('/api/file-tree', createFileTreeRouter(
     services,
     passUploadRequest,
@@ -180,4 +187,58 @@ test('stat route forwards only well-formed paths to the service', async () => {
   });
 
   assert.deepEqual(inputs, [['project-1', ['a.txt']]]);
+});
+
+test('directory pages parse the offset, path and search before listing', async () => {
+  await withFileTreeServer(createFakeServices({
+    listDirectoryPage: async (...args) => {
+      assert.deepEqual(args.slice(0, 4), ['p', 'clips', 200, '.mp4']);
+      return { files: [], nextOffset: null };
+    },
+  }), async base => {
+    const endpoint = base + '/api/file-tree/projects/p/directory';
+    assert.equal((await fetch(endpoint + '?offset=-1')).status, 400);
+    assert.deepEqual(await (await fetch(endpoint + '?offset=200&path=clips&search=.mp4')).json(), { files: [], nextOffset: null });
+  });
+});
+
+test('native video playback serves full, bounded, open and suffix ranges and rejects an invalid seek', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'video-range-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'clip.mp4');
+  await fs.writeFile(file, '0123456789');
+  await withFileTreeServer(createFakeServices({
+    createVideoPreview: async (project, requestedPath) => {
+      assert.equal(project, 'p');
+      assert.equal(requestedPath, file);
+      return 'ticket';
+    },
+    resolveVideoPreview: async ticket => {
+      assert.equal(ticket, 'ticket');
+      return { path: file, contentType: 'video/mp4' };
+    },
+  }), async base => {
+    const created = await fetch(base + '/api/file-tree/projects/p/video-preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: file }),
+    });
+    const { ticket } = await created.json() as { ticket: string };
+    const url = base + '/api/file-tree/video/' + ticket;
+    const head = await fetch(url, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('accept-ranges'), 'bytes');
+    assert.equal(head.headers.get('content-length'), '10');
+    assert.equal(await (await fetch(url)).text(), '0123456789');
+    for (const [range, contentRange, expected] of [
+      ['bytes=2-4', 'bytes 2-4/10', '234'], ['bytes=7-', 'bytes 7-9/10', '789'], ['bytes=-2', 'bytes 8-9/10', '89'],
+    ]) {
+      const partial = await fetch(url, { headers: { range } });
+      assert.equal(partial.status, 206);
+      assert.equal(partial.headers.get('content-range'), contentRange);
+      assert.equal(partial.headers.get('content-type'), 'video/mp4');
+      assert.equal(await partial.text(), expected);
+    }
+    const refused = await fetch(url, { headers: { range: 'bytes=99-' } });
+    assert.equal(refused.status, 416);
+    assert.equal(refused.headers.get('content-range'), 'bytes */10');
+  });
 });

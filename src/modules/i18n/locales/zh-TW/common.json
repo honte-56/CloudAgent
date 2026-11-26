@@ -108,6 +108,11 @@
     "projectFiles": "專案檔案"
   },
   "fileTree": {
+    "loadFailed": "無法載入檔案",
+    "searchDirectory": "搜尋目前資料夾…",
+    "parentDirectory": "上一層",
+    "previousPage": "上一頁",
+    "nextPage": "下一頁",
     "loading": "正在載入檔案...",
     "files": "檔案",
     "simpleView": "簡易檢視",

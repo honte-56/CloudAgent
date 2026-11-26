@@ -182,6 +182,7 @@ function WorkspaceMain({
           {activeTab === 'files' && (
             <div className="view-enter h-full overflow-hidden">
               <FileTree
+                key={selectedProject.projectId}
                 selectedProject={selectedProject}
                 onFileOpen={handleFileOpen}
                 revealDirectory={revealDirectory}

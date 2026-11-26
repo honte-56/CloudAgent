@@ -30,7 +30,7 @@ const looksLikePdf = async (blob: Blob): Promise<boolean> => {
   return new TextDecoder('latin1').decode(header).includes('%PDF-');
 };
 
-/** Rendered by CodeEditor inside the code-editor module to preview image and PDF files instead of opening them as text. */
+/** Used by CodeEditor to render image, PDF, audio and streaming video previews. */
 export default function CodeEditorMediaPreview({
   file,
   kind,
@@ -64,9 +64,17 @@ export default function CodeEditorMediaPreview({
         setError(null);
         setUrl(null);
 
+        if (kind === 'video') {
+          const streamUrl = await api.getVideoPreviewUrl(projectId, file.path, controller.signal);
+          if (!controller.signal.aborted) {
+            setUrl(streamUrl);
+            setLoadedKey(sourceKey);
+          }
+          return;
+        }
+
         // The content endpoint requires the auth header, so we fetch the bytes
         // ourselves and hand the media element a blob URL instead of a bare src.
-        // Fetching a blob (rather than streaming) also lets <video>/<audio> seek.
         const response = await api.readFileBlob(projectId, file.path, { signal: controller.signal });
 
         if (!response.ok) {
@@ -81,8 +89,7 @@ export default function CodeEditorMediaPreview({
         // otherwise formats like webm/ogg/flac/svg won't render.
         const fallbackMime = getPreviewMimeType(file.name);
         const isGenericType = !blob.type || blob.type === 'application/octet-stream';
-        const isMislabeledVideo = kind === 'video' && Boolean(fallbackMime) && !blob.type.startsWith('video/');
-        let outType = isGenericType || isMislabeledVideo ? (fallbackMime ?? blob.type) : blob.type;
+        let outType = isGenericType ? (fallbackMime ?? blob.type) : blob.type;
 
         if (kind === 'pdf') {
           // The PDF renders in a same-origin <iframe>, so verify the bytes are
@@ -110,13 +117,13 @@ export default function CodeEditorMediaPreview({
         setUrl(objectUrl);
         setLoadedKey(sourceKey);
       } catch (loadError: unknown) {
-        if (loadError instanceof Error && loadError.name === 'AbortError') {
+        if (controller.signal.aborted) {
           return;
         }
         console.error('Error loading preview:', loadError);
         setError(labels.error);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
@@ -130,7 +137,7 @@ export default function CodeEditorMediaPreview({
     };
   }, [file.path, file.name, projectId, kind, sourceKey, labels.error]);
 
-  // Only expose the blob once it matches the file currently being shown, so a
+  // Only expose the source once it matches the file currently being shown, so a
   // stale URL from the previous file is never rendered during a switch.
   const currentUrl = url && loadedKey === sourceKey ? url : null;
 
@@ -161,7 +168,7 @@ export default function CodeEditorMediaPreview({
         return <iframe src={currentUrl} title={file.name} className="h-full w-full border-0 bg-white" />;
       case 'video':
         return (
-          <video src={currentUrl} controls className="max-h-full max-w-full" autoPlay={false} onError={() => { setUrl(null); setError(labels.error); }}>
+          <video key={currentUrl} src={currentUrl} preload="metadata" controls className="max-h-full max-w-full" autoPlay={false} onError={() => { setUrl(null); setError(labels.error); }}>
             {labels.error}
           </video>
         );

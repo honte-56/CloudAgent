@@ -44,6 +44,7 @@ function createStats(directory: boolean, mode: number): FileTreeStats {
     mtime: new Date('2026-01-02T03:04:05.000Z'),
     mode,
     isDirectory: () => directory,
+    isFile: () => !directory,
     isSymbolicLink: () => false,
   };
 }
@@ -330,6 +331,51 @@ test('listProjectFiles shares the entry limit across nested directories', async 
       && error.code === 'FILE_TREE_TOO_LARGE'
       && error.statusCode === 413,
   );
+});
+
+test('paged browsing can reach and search beyond 10,000 visible children without recursing', async () => {
+  const root = path.resolve('file-tree-test-project');
+  const opened: string[] = [];
+  const service = createFileTreeService(createDependencies(createFakeFileSystem({
+    realpath: async candidate => candidate,
+    readTextFile: async () => '*.log',
+    openDirectory: async function* (directory) {
+      opened.push(directory);
+      yield createDirectoryEntry('.git', true);
+      yield createDirectoryEntry('ignored.log', false);
+      for (let index = 0; index < 10_005; index++) yield createDirectoryEntry(`clip-${index}.mp4`, false);
+    },
+    lstat: async () => createStats(false, 0o644),
+  }), root));
+  const first = await service.listDirectoryPage('p', 'clips', 0, '');
+  assert.equal(first.files.length, 200);
+  assert.equal(first.nextOffset, 200);
+  const last = await service.listDirectoryPage('p', 'clips', 10_000, '');
+  assert.equal(last.files.length, 5);
+  assert.equal(last.nextOffset, null);
+  const match = await service.listDirectoryPage('p', 'clips', 0, '10004.MP4');
+  assert.deepEqual(match.files.map(entry => entry.name), ['clip-10004.mp4']);
+  await assert.rejects(service.listDirectoryPage('p', '../outside', 0, ''), { code: 'PATH_OUTSIDE_PROJECT' });
+  await assert.rejects(service.listDirectoryPage('p', '.git/objects', 0, ''), { code: 'EXCLUDED_DIRECTORY' });
+  assert.deepEqual(opened, Array(3).fill(path.join(root, 'clips')));
+});
+
+test('video tickets resolve only the selected video and stop working after a symlink replacement', async t => {
+  const root = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-video-'));
+  t.after(() => fsPromises.rm(root, { recursive: true, force: true }));
+  const video = path.join(root, 'clip.mp4');
+  await fsPromises.writeFile(video, 'video');
+  await fsPromises.writeFile(path.join(root, 'other.txt'), 'other');
+  const dependencies = createDependencies(createFakeFileSystem({ realpath: fsPromises.realpath, stat: fsPromises.stat }), root);
+  dependencies.resolveMimeType = candidate => candidate.endsWith('.mp4') ? 'video/mp4' : 'text/plain';
+  const service = createFileTreeService(dependencies);
+  const ticket = await service.createVideoPreview('p', 'clip.mp4');
+  assert.deepEqual(await service.resolveVideoPreview(ticket), { contentType: 'video/mp4', path: await fsPromises.realpath(video) });
+  await assert.rejects(service.createVideoPreview('p', 'other.txt'), { code: 'INVALID_VIDEO' });
+  await assert.rejects(service.resolveVideoPreview('unknown'), { code: 'VIDEO_PREVIEW_UNAVAILABLE' });
+  await fsPromises.unlink(video);
+  await fsPromises.symlink(path.join(root, 'other.txt'), video);
+  await assert.rejects(service.resolveVideoPreview(ticket), { code: 'VIDEO_PREVIEW_UNAVAILABLE' });
 });
 
 test('readTextFile rejects traversal before invoking the filesystem adapter', async () => {

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
 import ignore from 'ignore';
@@ -42,8 +43,16 @@ const COMMON_WORKSPACE_DIRECTORY_NAMES = [
 // broad workspace (for example, a user's home directory) cannot exhaust the
 // server heap before the browser has a chance to switch to a narrower project.
 const MAXIMUM_FILE_TREE_ENTRIES = 10_000;
+const DIRECTORY_PAGE_SIZE = 200;
+const VIDEO_PREVIEW_LIFETIME_MS = 4 * 60 * 60 * 1000;
+const MAX_VIDEO_PREVIEWS = 1024;
 
 type FileTreeEntryFilter = (entryPath: string, isDirectory: boolean) => boolean;
+
+function compareEntries(left: FileTreeNode, right: FileTreeNode): number {
+  if (left.type !== right.type) return left.type === 'directory' ? -1 : 1;
+  return left.name.localeCompare(right.name);
+}
 
 function includeEntryByHardExclusions(entryPath: string, isDirectory: boolean): boolean {
   return !isDirectory || !HARD_EXCLUDED_DIRECTORY_NAMES.has(path.basename(entryPath));
@@ -188,6 +197,10 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     : 1;
   const { acquire, release } = createConcurrencyLimiter(concurrencyLimit);
 
+  // A native video element can only present a URL. Each random ticket grants
+  // access to one canonical file and can be reused for subsequent byte ranges.
+  const videoPreviews = new Map<string, { path: string; contentType: string; expires: number }>();
+
   async function resolveProjectRoot(projectId: string): Promise<string> {
     const projectRoot = await dependencies.projects.getProjectPathById(projectId);
     if (!projectRoot) {
@@ -248,6 +261,44 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     return visibleEntries;
   }
 
+  async function describeEntry(directoryPath: string, entry: FileTreeDirectoryEntry): Promise<FileTreeNode> {
+    const itemPath = path.join(directoryPath, entry.name);
+    const item: FileTreeNode = {
+      name: entry.name,
+      path: itemPath,
+      type: entry.isDirectory() ? 'directory' : 'file',
+      size: 0,
+      modified: null,
+      permissions: '000',
+      permissionsRwx: '---------',
+    };
+
+    try {
+      await acquire();
+      try {
+        const stats = await fileSystem.lstat(itemPath);
+        const ownerPermissions = (stats.mode >> 6) & 7;
+        const groupPermissions = (stats.mode >> 3) & 7;
+        const otherPermissions = stats.mode & 7;
+
+        item.size = stats.size;
+        item.modified = stats.mtime.toISOString();
+        item.permissions = `${ownerPermissions}${groupPermissions}${otherPermissions}`;
+        item.permissionsRwx = permissionBitsToRwx(ownerPermissions)
+          + permissionBitsToRwx(groupPermissions)
+          + permissionBitsToRwx(otherPermissions);
+        if (stats.isSymbolicLink()) {
+          item.isSymlink = true;
+        }
+      } finally {
+        release();
+      }
+    } catch {
+      // Metadata failures should not hide an otherwise readable tree entry.
+    }
+    return item;
+  }
+
   async function buildFileTree(
     directoryPath: string,
     maximumDepth: number,
@@ -258,40 +309,8 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     const visibleEntries = await collectVisibleEntries(directoryPath, includeEntry, remainingEntries);
 
     const items = await Promise.all(visibleEntries.map(async (entry): Promise<FileTreeNode> => {
-      const itemPath = path.join(directoryPath, entry.name);
-      const item: FileTreeNode = {
-        name: entry.name,
-        path: itemPath,
-        type: entry.isDirectory() ? 'directory' : 'file',
-        size: 0,
-        modified: null,
-        permissions: '000',
-        permissionsRwx: '---------',
-      };
-
-      try {
-        await acquire();
-        try {
-          const stats = await fileSystem.lstat(itemPath);
-          const ownerPermissions = (stats.mode >> 6) & 7;
-          const groupPermissions = (stats.mode >> 3) & 7;
-          const otherPermissions = stats.mode & 7;
-
-          item.size = stats.size;
-          item.modified = stats.mtime.toISOString();
-          item.permissions = `${ownerPermissions}${groupPermissions}${otherPermissions}`;
-          item.permissionsRwx = permissionBitsToRwx(ownerPermissions)
-            + permissionBitsToRwx(groupPermissions)
-            + permissionBitsToRwx(otherPermissions);
-          if (stats.isSymbolicLink()) {
-            item.isSymlink = true;
-          }
-        } finally {
-          release();
-        }
-      } catch {
-        // Metadata failures should not hide an otherwise readable tree entry.
-      }
+      const item = await describeEntry(directoryPath, entry);
+      const itemPath = item.path;
 
       // Skip recursing into pseudo-filesystems and other system-critical
       // directories (e.g. /proc, /sys) — they're never valid project roots,
@@ -312,12 +331,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       return item;
     }));
 
-    return items.sort((left, right) => {
-      if (left.type !== right.type) {
-        return left.type === 'directory' ? -1 : 1;
-      }
-      return left.name.localeCompare(right.name);
-    });
+    return items.sort(compareEntries);
   }
 
   /**
@@ -388,6 +402,20 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       }
       throw error;
     }
+  }
+
+  async function projectEntryFilter(projectRoot: string, respectGitignore = false): Promise<FileTreeEntryFilter> {
+    if (respectGitignore) {
+      try {
+        const content = await fileSystem.readTextFile(path.join(projectRoot, '.gitignore'));
+        return createGitignoreEntryFilter(projectRoot, content);
+      } catch (error) {
+        if (readErrorCode(error) !== 'ENOENT') {
+          dependencies.logger.error(`Error reading .gitignore in "${projectRoot}"`, error);
+        }
+      }
+    }
+    return includeEntryByFallbackDirectoryNames;
   }
 
   async function cleanupTemporaryFiles(files: FileTreeUploadedFile[]): Promise<void> {
@@ -566,19 +594,92 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         throw createFileTreeError(`Project path not found: ${projectRoot}`, 404, 'PROJECT_PATH_NOT_FOUND');
       }
 
-      let includeEntry: FileTreeEntryFilter | undefined;
-      if (options?.respectGitignore) {
-        try {
-          const gitignoreContent = await fileSystem.readTextFile(path.join(projectRoot, '.gitignore'));
-          includeEntry = createGitignoreEntryFilter(projectRoot, gitignoreContent);
-        } catch (error) {
-          if (readErrorCode(error) !== 'ENOENT') {
-            dependencies.logger.error(`Error reading .gitignore in "${projectRoot}"`, error);
-          }
+      const includeEntry = await projectEntryFilter(projectRoot, options?.respectGitignore);
+      return buildFileTree(projectRoot, 10, 0, includeEntry);
+    },
+
+    async listDirectoryPage(projectId, relativePath, offset, search, signal) {
+      const root = await resolveProjectRoot(projectId);
+      const directory = path.resolve(root, relativePath || '.');
+      const relative = path.relative(root, directory);
+      if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) {
+        throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
+      }
+      const include = await projectEntryFilter(root, true);
+      let ancestor = root;
+      for (const segment of relative.split(path.sep).filter(Boolean)) {
+        ancestor = path.join(ancestor, segment);
+        if (!include(ancestor, true) || FORBIDDEN_WORKSPACE_PATHS.includes(normalizeProjectPath(ancestor))) {
+          throw createFileTreeError('Directory is excluded', 403, 'EXCLUDED_DIRECTORY');
         }
       }
 
-      return buildFileTree(projectRoot, 10, 0, includeEntry);
+      // Only descend through real directories exposed by the tree. A direct
+      // page request must not turn an otherwise inert symlink into a folder.
+      const canonicalRoot = await fileSystem.realpath(root);
+      const canonicalDirectory = await fileSystem.realpath(directory);
+      if (canonicalDirectory !== path.resolve(canonicalRoot, relative)) {
+        throw createFileTreeError('Directory is a symbolic link', 403, 'EXCLUDED_DIRECTORY');
+      }
+
+      const entries: FileTreeDirectoryEntry[] = [];
+      const query = search.toLowerCase();
+      let skipped = 0;
+      let hasMore = false;
+      await acquire();
+      try {
+        // A new search or folder selection aborts the old HTTP request. Stop
+        // walking immediately, including when a sparse query has no matches.
+        for await (const entry of fileSystem.openDirectory(canonicalDirectory)) {
+          if (signal?.aborted) break;
+          if (!include(path.join(directory, entry.name), entry.isDirectory())
+            || !entry.name.toLowerCase().includes(query)) continue;
+          if (skipped < offset) {
+            skipped++;
+            continue;
+          }
+          if (entries.length === DIRECTORY_PAGE_SIZE) {
+            hasMore = true;
+            break;
+          }
+          entries.push(entry);
+        }
+      } finally {
+        release();
+      }
+
+      const files = await Promise.all(entries.map(entry => describeEntry(directory, entry)));
+      return { files: files.sort(compareEntries), nextOffset: hasMore ? offset + entries.length : null };
+    },
+
+    async createVideoPreview(projectId, filePath) {
+      const root = await resolveProjectRoot(projectId);
+      const requested = await resolveReadablePath(root, filePath);
+      const canonical = await fileSystem.realpath(requested).catch(() => null);
+      if (!canonical) throw createFileTreeError('Video not found', 404, 'FILE_NOT_FOUND');
+      // Apply the viewer's read policy to the link target before minting a ticket.
+      const resolved = await resolveReadablePath(root, canonical);
+      const contentType = dependencies.resolveMimeType(resolved);
+      if (!contentType.startsWith('video/') || !(await fileSystem.stat(resolved)).isFile()) {
+        throw createFileTreeError('Expected a video file', 400, 'INVALID_VIDEO');
+      }
+      const now = Date.now();
+      for (const [key, preview] of videoPreviews) {
+        if (preview.expires > now && videoPreviews.size < MAX_VIDEO_PREVIEWS) break;
+        videoPreviews.delete(key);
+      }
+      const ticket = randomBytes(32).toString('hex');
+      videoPreviews.set(ticket, { path: resolved, contentType, expires: now + VIDEO_PREVIEW_LIFETIME_MS });
+      return ticket;
+    },
+
+    async resolveVideoPreview(ticket) {
+      const preview = videoPreviews.get(ticket);
+      if (!preview || preview.expires <= Date.now()
+        || await fileSystem.realpath(preview.path).catch(() => null) !== preview.path) {
+        throw createFileTreeError('Preview expired or file unavailable', 404, 'VIDEO_PREVIEW_UNAVAILABLE');
+      }
+      return { path: preview.path, contentType: preview.contentType };
     },
 
     async createEntry(input) {

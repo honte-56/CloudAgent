@@ -111,6 +111,11 @@
     "projectFiles": "项目文件"
   },
   "fileTree": {
+    "loadFailed": "无法加载文件",
+    "searchDirectory": "搜索当前文件夹…",
+    "parentDirectory": "上一级",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
     "loading": "正在加载文件...",
     "files": "文件",
     "simpleView": "简单视图",

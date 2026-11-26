@@ -78,7 +78,7 @@ export default function FileTreeBody({
           title={t('fileTree.loadFailed')}
           description={error}
         />
-      ) : files.length === 0 ? (
+      ) : files.length === 0 && !searchQuery ? (
         <FileTreeEmptyState
           icon={Folder}
           title={t('fileTree.noFilesFound')}

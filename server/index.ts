@@ -53,7 +53,7 @@ import {
 } from './modules/scheduled-messages/index.js';
 import browserUseRoutes from './modules/browser-use/browser-use.routes.js';
 import { assetsRoutes } from './modules/assets/index.js';
-import { fileTreeRoutes } from './modules/file-tree/index.js';
+import { fileTreeRoutes, videoPreviewRoutes } from './modules/file-tree/index.js';
 import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
 import { browserUseService } from './modules/browser-use/browser-use.service.js';
@@ -147,6 +147,7 @@ app.use('/api', validateApiKey);
 app.use('/api/auth', authRoutes);
 
 // File Tree API Routes (protected)
+app.use('/api/file-tree/video', videoPreviewRoutes);
 app.use('/api/file-tree', authenticateToken, fileTreeRoutes);
 
 // Projects API Routes (protected)

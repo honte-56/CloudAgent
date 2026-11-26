@@ -9,6 +9,7 @@ import { MAX_FILE_UPLOAD_SIZE_BYTES, MAX_FILE_UPLOAD_SIZE_LABEL } from '@/shared
 
 type UseFileTreeUploadOptions = {
   selectedProject: Project | null;
+  defaultDirectory?: string;
   onRefresh: () => void;
   showToast: (message: string, type: 'success' | 'error') => void;
 };
@@ -239,6 +240,7 @@ const collectDroppedFiles = async (dataTransfer: DataTransfer) => {
 
 export const useFileTreeUpload = ({
   selectedProject,
+  defaultDirectory = '',
   onRefresh,
   showToast,
 }: UseFileTreeUploadOptions) => {
@@ -372,9 +374,9 @@ export const useFileTreeUpload = ({
 
   const handleFileSelect = useCallback(
     async (fileList: FileList | File[]) => {
-      await uploadFiles(Array.from(fileList), '');
+      await uploadFiles(Array.from(fileList), defaultDirectory);
     },
-    [uploadFiles],
+    [uploadFiles, defaultDirectory],
   );
 
   const handleDragEnter = useCallback((e: DragEvent) => {
@@ -407,7 +409,7 @@ export const useFileTreeUpload = ({
       e.stopPropagation();
       setIsDragOver(false);
 
-      const targetPath = dropTarget || '';
+      const targetPath = dropTarget || defaultDirectory;
 
       try {
         const files = await collectDroppedFiles(e.dataTransfer);
@@ -420,7 +422,7 @@ export const useFileTreeUpload = ({
         setDropTarget(null);
       }
     },
-    [dropTarget, setUploadError, showToast, uploadFiles],
+    [dropTarget, defaultDirectory, setUploadError, showToast, uploadFiles],
   );
 
   const handleItemDragOver = useCallback((e: DragEvent, itemPath: string) => {

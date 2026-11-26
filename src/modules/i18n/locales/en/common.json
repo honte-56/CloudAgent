@@ -113,6 +113,10 @@
     "renameSessionLabel": "Session title"
   },
   "fileTree": {
+    "searchDirectory": "Search this folder…",
+    "parentDirectory": "Parent folder",
+    "previousPage": "Previous",
+    "nextPage": "Next",
     "loading": "Loading files...",
     "files": "Files",
     "simpleView": "Simple view",

@@ -406,6 +406,14 @@ export const api = {
   getFiles: (projectId: string, options: ApiRequestOptions = {}) =>
     get(`/api/file-tree/projects/${projectId}/files${query({ respectGitignore: true })}`, options),
 
+  getDirectoryPage: (projectId: string, path: string, offset: number, search: string, options: ApiRequestOptions = {}) =>
+    get(`/api/file-tree/projects/${encodeURIComponent(projectId)}/directory${query({ path, offset, search })}`, options),
+  async getVideoPreviewUrl(projectId: string, path: string, signal: AbortSignal) {
+    const response = await post(`/api/file-tree/projects/${encodeURIComponent(projectId)}/video-preview`, { path }, { signal });
+    const { ticket } = await readApiJson<{ ticket: string }>(response);
+    return `/api/file-tree/video/${encodeURIComponent(ticket)}`;
+  },
+
   // File operations
   createFile: (
     projectId: string,

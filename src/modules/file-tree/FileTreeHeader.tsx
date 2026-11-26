@@ -12,6 +12,7 @@ type FileTreeHeaderProps = {
   viewMode: FileTreeViewMode;
   onViewModeChange: (mode: FileTreeViewMode) => void;
   searchQuery: string;
+  directorySearch?: boolean;
   onSearchQueryChange: (query: string) => void;
   // Toolbar actions
   onNewFile?: () => void;
@@ -31,6 +32,7 @@ export default function FileTreeHeader({
   viewMode,
   onViewModeChange,
   searchQuery,
+  directorySearch,
   onSearchQueryChange,
   onNewFile,
   onNewFolder,
@@ -196,7 +198,7 @@ export default function FileTreeHeader({
         <Search className="absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           type="text"
-          placeholder={t('fileTree.searchPlaceholder')}
+          placeholder={t(directorySearch ? 'fileTree.searchDirectory' : 'fileTree.searchPlaceholder')}
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.target.value)}
           className="h-9 rounded-full pl-9 pr-9 text-sm"

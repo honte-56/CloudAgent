@@ -102,6 +102,24 @@ function createRouteHandler(
   };
 }
 
+/** Used by server bootstrap to serve range/HEAD requests authorized by a file-specific preview ticket. */
+export function createVideoPreviewRouter(services: FileTreeServices, logger: FileTreeLogger): express.Router {
+  const router = express.Router();
+  router.get('/:ticket', createRouteHandler(async (request, response) => {
+    const video = await services.resolveVideoPreview(readRequiredString(request.params.ticket, 'ticket'));
+    response.set({
+      'Content-Type': video.contentType,
+      'Cache-Control': 'private, no-store',
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox",
+    });
+    // Express handles bounded/open/suffix ranges, HEAD, 416 and disconnects.
+    response.sendFile(video.path, { dotfiles: 'allow' });
+  }, logger));
+  return router;
+}
+
 /**
  * Builds the File Tree HTTP router for the server composition root and route tests.
  * Paths are relative to the module's `/api/file-tree` mount point so the
@@ -167,6 +185,26 @@ export function createFileTreeRouter(
       });
     }
     response.json(await services.saveTextFile(readProjectId(request), filePath, body.content));
+  }, logger));
+
+  router.post('/projects/:projectId/video-preview', createRouteHandler(async (request, response) => {
+    const ticket = await services.createVideoPreview(readProjectId(request), readRequiredString(readBody(request).path, 'path'));
+    response.set('Cache-Control', 'no-store').json({ ticket });
+  }, logger));
+
+  router.get('/projects/:projectId/directory', createRouteHandler(async (request, response) => {
+    const rawOffset = request.query.offset ?? '0';
+    const offset = Number(rawOffset);
+    if (typeof rawOffset !== 'string' || !/^\d+$/.test(rawOffset) || !Number.isSafeInteger(offset)) {
+      throw new AppError('Invalid directory offset', { code: 'INVALID_OFFSET', statusCode: 400 });
+    }
+    const controller = new AbortController();
+    response.once('close', () => controller.abort());
+    const result = await services.listDirectoryPage(
+      readProjectId(request), readOptionalString(request.query.path) ?? '', offset,
+      readOptionalString(request.query.search) ?? '', controller.signal,
+    );
+    if (!controller.signal.aborted) response.json(result);
   }, logger));
 
   router.get('/projects/:projectId/files', createRouteHandler(async (request, response) => {

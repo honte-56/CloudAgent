@@ -14,7 +14,7 @@ import { useFileTreeUpload } from '@/modules/file-tree/hooks/useFileTreeUpload';
 import type { DirectoryRevealRequest, FileTreeImageSelection, FileTreeNode,Project } from '@/shared/types';
 import { formatFileSize, formatRelativeTime, isImageFile } from '@/modules/file-tree/utils/fileTreeUtils';
 import { directoryRevealPaths } from '@/modules/file-tree/utils/revealDirectory';
-import { ScrollArea, Input } from '@/shared/ui';
+import { Button, ScrollArea, Input } from '@/shared/ui';
 import FileTreeBody from '@/modules/file-tree/FileTreeBody';
 import FileTreeDetailedColumns from '@/modules/file-tree/FileTreeDetailedColumns';
 import FileTreeHeader from '@/modules/file-tree/FileTreeHeader';
@@ -52,10 +52,12 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     }
   }, [toast]);
 
-  const { files, loading, error, refreshFiles } = useFileTreeData(selectedProject);
+  const data = useFileTreeData(selectedProject?.projectId);
+  const { files, loading, error, refreshFiles, searchQuery, setSearchQuery, directory, openDirectory } = data;
   const { viewMode, changeViewMode } = useFileTreeViewMode();
   const { expandedDirs, toggleDirectory, expandDirectories, collapseAll } = useExpandedDirectories();
-  const { searchQuery, setSearchQuery, filteredFiles } = useFileTreeSearch({
+  const filteredFiles = useFileTreeSearch({
+    searchQuery: directory === null ? searchQuery : '',
     files,
     expandDirectories,
   });
@@ -72,13 +74,23 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     if (!revealDirectory || !projectRoot || revealedRef.current === revealDirectory) {
       return;
     }
+    if (directory !== null) {
+      const root = projectRoot.replace(/\\/g, '/').replace(/\/$/, '');
+      const target = revealDirectory.path.replace(/\\/g, '/').replace(/\/+$/, '');
+      const relative = target.startsWith(root + '/') ? target.slice(root.length + 1) : target;
+      revealedRef.current = revealDirectory;
+      if (!/^(\/|[A-Za-z]:)/.test(relative) && !relative.split('/').includes('..')) {
+        openDirectory(relative.replace(/^\.\//, ''));
+      }
+      return;
+    }
     const paths = directoryRevealPaths(files, projectRoot, revealDirectory.path);
     if (paths.length === 0) {
       return;
     }
     revealedRef.current = revealDirectory;
     expandDirectories(paths);
-  }, [revealDirectory, selectedProject?.path, selectedProject?.fullPath, expandDirectories, files]);
+  }, [revealDirectory, selectedProject?.path, selectedProject?.fullPath, expandDirectories, files, directory, openDirectory]);
 
   // File operations
   const operations = useFileTreeOperations({
@@ -91,6 +103,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
   // so the remaining plain values are not treated as render-time ref reads.
   const { treeRef, ...upload } = useFileTreeUpload({
     selectedProject,
+    defaultDirectory: directory ?? '',
     onRefresh: refreshFiles,
     showToast,
   });
@@ -143,7 +156,8 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
   const handleItemClick = useCallback(
     (item: FileTreeNode) => {
       if (item.type === 'directory') {
-        toggleDirectory(item.path);
+        if (directory === null) toggleDirectory(item.path);
+        else openDirectory(directory ? directory + '/' + item.name : item.name);
         return;
       }
 
@@ -161,7 +175,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
 
       onFileOpen?.(item.path);
     },
-    [onFileOpen, selectedProject, toggleDirectory],
+    [onFileOpen, selectedProject, toggleDirectory, directory, openDirectory],
   );
 
   const formatRelativeTimeLabel = useCallback(
@@ -169,7 +183,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     [t],
   );
 
-  if (loading) {
+  if (loading && directory === null) {
     return <FileTreeLoadingState />;
   }
 
@@ -213,12 +227,13 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
         viewMode={viewMode}
         onViewModeChange={changeViewMode}
         searchQuery={searchQuery}
+        directorySearch={directory !== null}
         onSearchQueryChange={setSearchQuery}
         onUploadFiles={upload.handleFileSelect}
-        onNewFile={() => operations.handleStartCreate('', 'file')}
-        onNewFolder={() => operations.handleStartCreate('', 'directory')}
+        onNewFile={() => operations.handleStartCreate(directory ?? '', 'file')}
+        onNewFolder={() => operations.handleStartCreate(directory ?? '', 'directory')}
         onRefresh={refreshFiles}
-        onCollapseAll={collapseAll}
+        onCollapseAll={directory === null ? collapseAll : undefined}
         loading={loading}
         operationLoading={operationLoading}
         isUploading={upload.uploadProgress?.status === 'uploading'}
@@ -226,6 +241,28 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
       />
 
       <FileTreeUploadProgress upload={upload.uploadProgress} />
+
+      {directory !== null && (
+        <nav className="flex items-center gap-2 px-4 py-1 text-sm" aria-label={t('fileTree.files')}>
+          {directory && (
+            <button type="button" className="shrink-0 text-primary" onClick={() => openDirectory(directory.split('/').slice(0, -1).join('/'))}>
+              {t('fileTree.parentDirectory')}
+            </button>
+          )}
+          <span className="min-w-0 flex-1 truncate" title={directory}>/{directory}</span>
+          {(data.pageNumber > 1 || data.hasNextPage) && (
+            <>
+              <Button variant="ghost" size="sm" disabled={loading || data.pageNumber === 1} onClick={data.previousPage}>
+                {t('fileTree.previousPage')}
+              </Button>
+              <span>{data.pageNumber}</span>
+              <Button variant="ghost" size="sm" disabled={loading || !data.hasNextPage} onClick={data.nextPage}>
+                {t('fileTree.nextPage')}
+              </Button>
+            </>
+          )}
+        </nav>
+      )}
 
       {viewMode === 'detailed' && filteredFiles.length > 0 && <FileTreeDetailedColumns />}
 
@@ -262,7 +299,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
           </div>
         )}
 
-        <FileTreeBody
+        {loading ? <FileTreeLoadingState /> : <FileTreeBody
           files={files}
           filteredFiles={filteredFiles}
           error={error}
@@ -291,7 +328,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
           handleCancelRename={operations.handleCancelRename}
           renameInputRef={renameInputRef}
           operationLoading={operationLoading}
-        />
+        />}
       </ScrollArea>
 
       {selectedImage && (

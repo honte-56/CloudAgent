@@ -6,7 +6,7 @@ import mime from 'mime-types';
 import multer from 'multer';
 
 import { projectsDb } from '@/modules/database/index.js';
-import { createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
+import { createFileTreeRouter, createVideoPreviewRouter } from '@/modules/file-tree/file-tree.routes.js';
 import { createFileTreeService } from '@/modules/file-tree/file-tree.service.js';
 import type {
   FileTreeFileSystem,
@@ -116,3 +116,6 @@ export const fileTreeRoutes = createFileTreeRouter(
   },
   fileTreeLogger,
 );
+
+/** Mounted by server bootstrap for native video playback with scoped preview tickets. */
+export const videoPreviewRoutes = createVideoPreviewRouter(fileTreeServices, fileTreeLogger);

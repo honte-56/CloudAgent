@@ -1,25 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 
 import { collectExpandedDirectoryPaths, filterFileTree } from '@/modules/file-tree/utils/fileTreeUtils';
 import type { FileTreeNode } from '@/shared/types';
 
 type UseFileTreeSearchArgs = {
   files: FileTreeNode[];
+  searchQuery: string;
   expandDirectories: (paths: string[]) => void;
 };
 
-type UseFileTreeSearchResult = {
-  searchQuery: string;
-  setSearchQuery: (query: string) => void;
-  filteredFiles: FileTreeNode[];
-};
-
+/** Filters the preloaded tree and expands matching ancestors for FileTree. */
 export function useFileTreeSearch({
   files,
+  searchQuery,
   expandDirectories,
-}: UseFileTreeSearchArgs): UseFileTreeSearchResult {
-  const [searchQuery, setSearchQuery] = useState('');
-
+}: UseFileTreeSearchArgs) {
   // Derived, not stored: mirroring the filter into state made every keystroke
   // (and every tree refresh) cost an extra render, and left `filteredFiles` one
   // render behind `files`.
@@ -36,9 +31,5 @@ export function useFileTreeSearch({
     expandDirectories(collectExpandedDirectoryPaths(filteredFiles));
   }, [expandDirectories, filteredFiles, searchQuery]);
 
-  return {
-    searchQuery,
-    setSearchQuery,
-    filteredFiles,
-  };
+  return filteredFiles;
 }

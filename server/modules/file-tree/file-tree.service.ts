@@ -659,7 +659,11 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       if (!canonical) throw createFileTreeError('Video not found', 404, 'FILE_NOT_FOUND');
       // Apply the viewer's read policy to the link target before minting a ticket.
       const resolved = await resolveReadablePath(root, canonical);
-      const contentType = dependencies.resolveMimeType(resolved);
+      // mime-types maps .mp4 to application/mp4. The native video player needs
+      // the video media type for this container on the preview response.
+      const contentType = path.extname(resolved).toLowerCase() === '.mp4'
+        ? 'video/mp4'
+        : dependencies.resolveMimeType(resolved);
       if (!contentType.startsWith('video/') || !(await fileSystem.stat(resolved)).isFile()) {
         throw createFileTreeError('Expected a video file', 400, 'INVALID_VIDEO');
       }

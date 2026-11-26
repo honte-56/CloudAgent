@@ -7,6 +7,8 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import mime from 'mime-types';
+
 import { createFileTreeService } from '@/modules/file-tree/file-tree.service.js';
 import type {
   FileTreeDirectoryEntry,
@@ -367,7 +369,7 @@ test('video tickets resolve only the selected video and stop working after a sym
   await fsPromises.writeFile(video, 'video');
   await fsPromises.writeFile(path.join(root, 'other.txt'), 'other');
   const dependencies = createDependencies(createFakeFileSystem({ realpath: fsPromises.realpath, stat: fsPromises.stat }), root);
-  dependencies.resolveMimeType = candidate => candidate.endsWith('.mp4') ? 'video/mp4' : 'text/plain';
+  dependencies.resolveMimeType = candidate => mime.lookup(candidate) || 'application/octet-stream';
   const service = createFileTreeService(dependencies);
   const ticket = await service.createVideoPreview('p', 'clip.mp4');
   assert.deepEqual(await service.resolveVideoPreview(ticket), { contentType: 'video/mp4', path: await fsPromises.realpath(video) });

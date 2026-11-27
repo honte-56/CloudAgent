@@ -6,7 +6,7 @@ export type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter, SessionE
 // Providers' task-progress reader and tests share the normalized conversation contract.
 export type { LLMProvider, NormalizedMessage, TaskProgressSnapshot } from './types.js';
 // GitHub authentication and Projects routes use the shared error/HTTP contract.
-export { AppError, asyncHandler, filterAttachmentsToUploadStore, normalizeProjectPath, validateWorkspacePath } from './utils.js';
+export { AppError, asyncHandler, filterChatAttachments, formatProjectSecretLabel, normalizeProjectPath, validateWorkspacePath } from './utils.js';
 
 // Providers uses the same CLI executable for chats and on-demand quota queries.
 export { resolveClaudeCodeExecutablePath } from './claude-cli-path.js';

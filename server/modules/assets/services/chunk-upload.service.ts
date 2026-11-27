@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { getGlobalImageAssetsDir } from '@/shared/image-attachments.js';
 
 import { buildStoredAttachmentRecords, ensureImageAssetsDir } from '@/modules/assets/services/image-assets.service.js';
 
@@ -122,8 +123,10 @@ export async function cancelAttachmentUpload(userId: number, uploadId: string): 
 /** Chat admission and native queue admission call this before handing file paths to a CLI, preventing expiry during execution. */
 export async function retainAttachmentUploads(attachments: Array<{ path: string }>, userId: number): Promise<void> {
   if (attachments.length === 0) return;
-  const assets = await ensureImageAssetsDir();
+  const assets = getGlobalImageAssetsDir();
   for (const attachment of attachments) {
+    // Project secrets have no upload identity or lease.
+    if (path.basename(path.dirname(attachment.path)) === '.secrets') continue;
     const filename = path.basename(attachment.path);
     const match = /^\d+-u(\d+)-([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})-/.exec(filename);
     if (!match) continue; // Existing, already-sent attachments have no upload lease.

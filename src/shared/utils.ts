@@ -277,3 +277,10 @@ export function filterVisibleModels(
   const visible = options.filter((option) => selected.has(option.value));
   return visible.length > 0 ? visible : options;
 }
+
+// ---------------------------
+//----------------- CHAT ATTACHMENTS ------------
+/** Identifies project-secret references in composer descriptors and parsed provider history. */
+export function isProjectSecretPath(filePath?: string): boolean {
+  return !!filePath && /(?:^|[\\/])\.secrets[\\/][^\\/]+$/.test(filePath);
+}

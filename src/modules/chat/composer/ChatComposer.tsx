@@ -10,12 +10,13 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { PaperclipIcon, MessageSquareIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon } from 'lucide-react';
+import { PaperclipIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon } from 'lucide-react';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
-import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
-import type { AttachmentUploadState, NativeQueuedMessage, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption, ProviderModelsDefinition } from '@/shared/types';
+import { PasteTokenDialog } from '@/modules/chat/modals/PasteTokenDialog';
+import { MAX_CHAT_ATTACHMENTS, MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
+import type { ChatAttachment, AttachmentUploadState, NativeQueuedMessage, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption, ProviderModelsDefinition } from '@/shared/types';
 import {
   PromptInput,
   PromptInputHeader,
@@ -68,8 +69,6 @@ type ChatComposerProps = {
   onRefreshModels?: (refresh?: boolean) => Promise<void>;
   tokenBudget: Record<string, unknown> | null;
   onShowTokenUsage: () => void;
-  slashCommandsCount: number;
-  onToggleCommandMenu: () => void;
   hasInput: boolean;
   onClearInput: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement> | MouseEvent<HTMLButtonElement> | TouchEvent<HTMLButtonElement>) => void;
@@ -108,6 +107,9 @@ type ChatComposerProps = {
   getRootProps: (...args: unknown[]) => Record<string, unknown>;
   getInputProps: (...args: unknown[]) => Record<string, unknown>;
   openAttachmentPicker: () => void;
+  projectId?: string;
+  attachmentScope: string;
+  onAttachProjectSecret: (descriptor: Required<ChatAttachment>) => void;
   inputHighlightRef: RefObject<HTMLDivElement>;
   renderInputWithMentions: (text: string) => ReactNode;
   textareaRef: RefObject<HTMLTextAreaElement>;
@@ -153,8 +155,6 @@ export default function ChatComposer({
   onRefreshModels,
   tokenBudget,
   onShowTokenUsage,
-  slashCommandsCount,
-  onToggleCommandMenu,
   hasInput,
   onClearInput,
   onSubmit,
@@ -191,6 +191,9 @@ export default function ChatComposer({
   getRootProps,
   getInputProps,
   openAttachmentPicker,
+  projectId,
+  attachmentScope,
+  onAttachProjectSecret,
   inputHighlightRef,
   renderInputWithMentions,
   textareaRef,
@@ -477,26 +480,14 @@ export default function ChatComposer({
               <PaperclipIcon />
             </PromptInputButton>
 
+            <PasteTokenDialog key={`${projectId}/${attachmentScope}`} projectId={projectId}
+              disabled={attachedFiles.length >= MAX_CHAT_ATTACHMENTS} onAttach={onAttachProjectSecret} />
+
             {onVoiceTranscript && voiceAvailable && (
               <VoiceInputButton state={voiceState} onToggle={voiceToggle} errorMsg={voiceError} />
             )}
 
             <TokenUsageSummary usage={tokenBudget} onClick={onShowTokenUsage} />
-
-            <PromptInputButton
-              tooltip={{ content: t('input.showAllCommands') }}
-              onClick={onToggleCommandMenu}
-              className="relative"
-            >
-              <MessageSquareIcon />
-              {slashCommandsCount > 0 && (
-                <span
-                  className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground"
-                >
-                  {slashCommandsCount}
-                </span>
-              )}
-            </PromptInputButton>
 
             {hasInput && (
               <PromptInputButton

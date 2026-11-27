@@ -170,6 +170,12 @@
     "placeholderDefault": "Type your message...",
     "disabled": "Input disabled",
     "attachFiles": "Attach files",
+    "pasteToken": "Paste tokens",
+    "pasteTokenError": "Could not save the tokens. The file must be at most 64 KiB.",
+    "tokenVariableName": "Variable name {{index}}",
+    "tokenMask": "••••{{suffix}} ({{length}} characters)",
+    "invalidTokenNames": "Use unique names starting with a letter or underscore. Only A–Z, a–z, 0–9 and _ are allowed.",
+    "tokenEntryLimits": "Provide 1–100 variables, each with a nonempty value.",
     "attachImages": "Attach images",
     "send": "Send",
     "stop": "Stop",
@@ -180,7 +186,6 @@
       "updateQueued": "Enter to update queued message"
     },
     "clickToChangeMode": "Click to change permission mode (or press Tab in input)",
-    "showAllCommands": "Show all commands",
     "clearInput": "Clear input",
     "scrollToBottom": "Scroll to bottom",
     "queue": {

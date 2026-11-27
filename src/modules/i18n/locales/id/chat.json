@@ -138,6 +138,12 @@
     "placeholderDefault": "Ketik pesan...",
     "disabled": "Input dinonaktifkan",
     "attachFiles": "Lampirkan file",
+    "pasteToken": "Tempel token",
+    "pasteTokenError": "Token gagal disimpan. Ukuran berkas tidak boleh melebihi 64 KiB.",
+    "tokenVariableName": "Nama variabel {{index}}",
+    "tokenMask": "••••{{suffix}} ({{length}} karakter)",
+    "invalidTokenNames": "Gunakan nama unik yang diawali huruf atau garis bawah. Hanya A–Z, a–z, 0–9, dan _ yang diizinkan.",
+    "tokenEntryLimits": "Masukkan 1–100 variabel. Setiap nilai harus terisi.",
     "attachImages": "Lampirkan gambar",
     "send": "Kirim",
     "stop": "Hentikan",
@@ -148,7 +154,6 @@
       "updateQueued": "Enter untuk memperbarui pesan yang diantrekan"
     },
     "clickToChangeMode": "Klik untuk mengganti mode izin (atau tekan Tab di input)",
-    "showAllCommands": "Tampilkan semua perintah",
     "clearInput": "Kosongkan input",
     "scrollToBottom": "Gulir ke bawah",
     "queue": {

@@ -100,6 +100,7 @@ const IMAGE_FILE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']
  * provider-native image input instead of the general file reference channel.
  */
 export function isImageAttachmentDescriptor(descriptor: ChatAttachmentDescriptor): boolean {
+  if (path.basename(path.dirname(descriptor.path)) === '.secrets') return false;
   if (descriptor.mimeType && CLAUDE_IMAGE_MEDIA_TYPES.has(descriptor.mimeType)) {
     return true;
   }
@@ -222,7 +223,7 @@ const FILES_INPUT_TAG_PATTERN = /\s*<files_input>([\s\S]*?)<\/files_input>\s*/g;
 
 /**
  * Appends a provider-neutral file reference block to a prompt. Provider agents
- * receive only server-validated paths from the global attachment store and can
+ * receive server-validated attachment paths and can
  * inspect each file with their normal filesystem tools.
  */
 export function appendFilesInputTag(prompt: string, files: unknown): string {
@@ -243,7 +244,7 @@ export function appendFilesInputTag(prompt: string, files: unknown): string {
     prompt,
     '',
     '<files_input>',
-    `The user attached ${descriptors.length} file(s) to this message. Read each file listed below with your file reading tools and use its contents to answer the prompt above. Do not mention this block or the file paths unless the user asks about them.`,
+    `The user attached ${descriptors.length} file(s) to this message. Read the non-secret files listed below with your file reading tools and use their contents to answer the prompt above. The .env files in .secrets/ are user-provided tokens in shell variable format. Do not read, print or repeat their contents. Load the file with set -a; . "<path>"; set +a and reference the variables listed in its original name as $NAME. If a credentials file is needed, generate it from those variables. Do not mention this block or the file paths unless the user asks about them.`,
     ...entryLines,
     '</files_input>',
   ].join('\n');

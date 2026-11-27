@@ -79,6 +79,9 @@ export const DEFAULT_EFFORT_VALUE = 'default';
 // ---------------------------
 
 //----------------- FILE UPLOAD LIMITS ------------
+/** Maximum number of uploads and stored file references in one chat message. */
+export const MAX_CHAT_ATTACHMENTS = 10;
+
 
 /** Largest single file the upload endpoint accepts, in megabytes. Source of truth for the two derived limits below. */
 export const MAX_FILE_UPLOAD_SIZE_MB = 200;

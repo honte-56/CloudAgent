@@ -150,6 +150,12 @@
     "placeholderDefault": "Digite sua mensagem...",
     "disabled": "Entrada desabilitada",
     "attachFiles": "Anexar arquivos",
+    "pasteToken": "Colar tokens",
+    "pasteTokenError": "Não foi possível salvar os tokens. O arquivo deve ter no máximo 64 KiB.",
+    "tokenVariableName": "Nome da variável {{index}}",
+    "tokenMask": "••••{{suffix}} ({{length}} caracteres)",
+    "invalidTokenNames": "Use nomes únicos que comecem com uma letra ou um sublinhado. São permitidos apenas A–Z, a–z, 0–9 e _.",
+    "tokenEntryLimits": "Informe de 1 a 100 variáveis com valores não vazios.",
     "attachImages": "Anexar imagens",
     "send": "Enviar",
     "stop": "Parar",
@@ -160,7 +166,6 @@
       "updateQueued": "Enter para atualizar mensagem enfileirada"
     },
     "clickToChangeMode": "Clique para alterar modo de permissão (ou pressione Tab na entrada)",
-    "showAllCommands": "Mostrar todos os comandos",
     "clearInput": "Limpar entrada",
     "scrollToBottom": "Rolar para o final",
     "queue": {

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { sessionsDb, sessionDraftsDb } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { sessionExecutionService } from '@/modules/providers/services/session-execution.service.js';
-import { AppError, filterAttachmentsToUploadStore } from '@/shared/index.js';
+import { AppError, filterChatAttachments } from '@/shared/index.js';
 
 function resolve(sessionId: string, mutation = false) {
   const session = sessionsDb.getSessionById(sessionId);
@@ -13,7 +13,7 @@ function resolve(sessionId: string, mutation = false) {
   }
   const queue = providerRegistry.resolveProvider(session.provider).runtime.queue;
   if (!queue) throw new AppError('This provider does not expose a native input queue.', { code: 'QUEUE_UNSUPPORTED', statusCode: 409 });
-  return { queue, nativeId: session.provider_session_id };
+  return { queue, nativeId: session.provider_session_id, projectPath: session.project_path };
 }
 
 /** Used by provider routes; entries are held by the CLI, not by the browser draft slot. */
@@ -23,8 +23,8 @@ export const nativeMessageQueueService = {
     return queue.list(sessionId, nativeId);
   },
   async add(sessionId: string, content: string, attachments: unknown[], requestId: string, userId: number) {
-    const { queue } = resolve(sessionId, true);
-    const verified = filterAttachmentsToUploadStore(attachments);
+    const { queue, projectPath } = resolve(sessionId, true);
+    const verified = filterChatAttachments(attachments, projectPath);
     if (verified.length !== attachments.length) throw new AppError('Invalid attachment.', { code: 'INVALID_ATTACHMENT', statusCode: 400 });
     // Preserve the ordering of a pre-update single-slot draft. Claim it with
     // the same compare-and-swap used by the old dispatcher before migrating.
@@ -34,7 +34,7 @@ export const nativeMessageQueueService = {
       try {
         const hash = createHash('sha256').update(`${userId}:${sessionId}:${legacy.claimToken}`).digest('hex');
         const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-        const files = filterAttachmentsToUploadStore(pending.attachments ?? []);
+        const files = filterChatAttachments(pending.attachments ?? [], projectPath);
         await retainAttachmentUploads(files, userId);
         await queue.add(sessionId, pending.content, files, id);
         sessionDraftsDb.deleteEmptyDraft(userId, sessionId);

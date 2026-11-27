@@ -21,7 +21,7 @@ import type {
   ProviderRunReservation,
   SessionExecutionOwner,
 } from '@/shared/types.js';
-import { filterAttachmentsToUploadStore, parseIncomingJsonObject } from '@/shared/utils.js';
+import { filterChatAttachments, parseIncomingJsonObject } from '@/shared/utils.js';
 
 // One cancellation per run, shared by repeated Stop requests and dispatch
 // cleanup. Weak keys keep a cancelled run's outcome from affecting later runs.
@@ -47,8 +47,10 @@ function abortRegisteredRun(
   return pending;
 }
 
-// Kept for existing gateway consumers; HTTP live input uses the same boundary.
-export { filterAttachmentsToUploadStore } from '@/shared/utils.js';
+/** Upload-only compatibility entry point for gateway callers without a session. */
+export function filterAttachmentsToUploadStore(attachments: unknown, assetsRoot?: string) {
+  return filterChatAttachments(attachments, null, assetsRoot);
+}
 
 /** Backward-compatible image filter consumed by existing websocket tests. */
 export function filterImagesToUploadStore(
@@ -74,7 +76,7 @@ export type ProviderRuntimeGateway = {
   /** Whether a provider runtime still holds background work for the session after its turn ended. */
   hasBackgroundWork(sessionId: string): boolean;
   /** Reuses an owned input stream; absence means this provider cannot append. */
-  steer?(sessionId: string, content: string, attachments?: unknown[]): Promise<void>;
+  steer?(sessionId: string, content: string, attachments?: unknown[], queuedUserId?: number, requestingUserId?: number): Promise<void>;
   canSteer?(sessionId: string): boolean;
   prepareInput?(sessionId: string): Promise<'live' | 'resume'>;
   resolveToolApproval(requestId: string, payload: ProviderPermissionDecision): void;
@@ -168,8 +170,7 @@ async function handleChatSend(
       const mode = await dependencies.runtime.prepareInput?.(resolved.sessionId) ?? 'live';
       if (mode === 'live') {
         if (!dependencies.runtime.steer) throw new Error('This provider does not support live input.');
-        await retainAttachmentUploads(filterAttachmentsToUploadStore(data.options?.attachments ?? []), Number(userId));
-        await dependencies.runtime.steer(resolved.sessionId, typeof data.content === 'string' ? data.content : '', data.options?.attachments ?? []);
+        await dependencies.runtime.steer(resolved.sessionId, typeof data.content === 'string' ? data.content : '', data.options?.attachments ?? [], undefined, Number(userId));
         acknowledgeChatSend(data);
         return;
       }
@@ -292,7 +293,7 @@ async function dispatchRun(
       ...normalizeAttachmentDescriptors(clientOptions.files),
       ...normalizeAttachmentDescriptors(clientOptions.attachments),
     ];
-    const verifiedAttachments = filterAttachmentsToUploadStore(attachmentCandidates);
+    const verifiedAttachments = filterChatAttachments(attachmentCandidates, session.project_path);
     const uniqueAttachments = verifiedAttachments.filter(
       (descriptor, index, all) => all.findIndex((candidate) => candidate.path === descriptor.path) === index,
     );
@@ -306,8 +307,7 @@ async function dispatchRun(
     const runtimeOptions: AnyRecord = {
       ...clientOptions,
       ...extraRuntimeOptions,
-      // Attachments are re-validated server-side: only direct children of the
-      // global upload store may reach provider runtimes or their file tools.
+      // Only verified uploads and files from this session’s secrets directory reach the runtime.
       attachments: uniqueAttachments,
       images: uniqueAttachments.filter(isImageAttachmentDescriptor),
       files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
@@ -708,8 +708,7 @@ export async function runDetachedChatTurn(
       const mode = await dependencies.runtime.prepareInput?.(input.sessionId) ?? 'live';
       if (mode === 'live') {
         if (!dependencies.runtime.steer) throw new Error('This provider does not support live input.');
-        await retainAttachmentUploads(filterAttachmentsToUploadStore(input.options?.attachments ?? []), Number(input.userId));
-        await dependencies.runtime.steer(input.sessionId, input.content, input.options?.attachments ?? []);
+        await dependencies.runtime.steer(input.sessionId, input.content, input.options?.attachments ?? [], undefined, Number(input.userId));
         input.onAccepted?.();
         return { started: true, error: null };
       }

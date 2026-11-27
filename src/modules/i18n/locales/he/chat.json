@@ -128,6 +128,12 @@
     "placeholderDefault": "הקלדת הודעה…",
     "disabled": "הקלט מושבת",
     "attachFiles": "צירוף קבצים",
+    "pasteToken": "הדבקת אסימונים",
+    "pasteTokenError": "שמירת האסימונים נכשלה. גודל הקובץ המרבי הוא 64 KiB.",
+    "tokenVariableName": "שם משתנה {{index}}",
+    "tokenMask": "••••{{suffix}} ({{length}} תווים)",
+    "invalidTokenNames": "יש לבחור שמות ייחודיים שמתחילים באות לטינית או בקו תחתון. מותרים רק A–Z, a–z, 0–9 וקו תחתון.",
+    "tokenEntryLimits": "יש להזין בין משתנה אחד ל־100 משתנים, עם ערך שאינו ריק לכל משתנה.",
     "attachImages": "צירוף תמונות",
     "send": "שליחה",
     "stop": "עצירה",
@@ -138,7 +144,6 @@
       "updateQueued": "Enter לעדכון ההודעה שבתור"
     },
     "clickToChangeMode": "לחיצה להחלפת מצב ההרשאות (או Tab בשדה הקלט)",
-    "showAllCommands": "הצגת כל הפקודות",
     "clearInput": "ניקוי הקלט",
     "scrollToBottom": "גלילה לסוף",
     "queue": {

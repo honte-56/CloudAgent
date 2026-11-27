@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/shared/api';
 import { compressAttachmentImage } from '@/modules/chat/utils/compressAttachmentImage';
-import type { AttachmentUploadState } from '@/shared/types';
+import type { AttachmentUploadState, ChatAttachment } from '@/shared/types';
 
 type Upload = { id: string; controller: AbortController; promise: Promise<unknown>; cancelled: boolean; failed?: boolean; completedAt?: number };
 
@@ -96,5 +96,15 @@ export function useAttachmentUploads(files: File[], cache: WeakMap<File, unknown
     for (const file of sentFiles) uploadsRef.current.delete(file);
     setStates(previous => { const next = new Map(previous); for (const file of sentFiles) next.delete(file); return next; });
   }, []);
-  return { states, ready, isReady, retry, cancel, forget };
+  // Project secrets and restored queue entries already have server descriptors and no upload lease.
+  const displayStates = useMemo(() => {
+    const result = new Map(states);
+    for (const file of files) {
+      if (result.has(file) || !cache.has(file)) continue;
+      const descriptor = cache.get(file) as ChatAttachment;
+      result.set(file, { status: 'ready', progress: 100, storedSize: descriptor.size });
+    }
+    return result;
+  }, [files, cache, states]);
+  return { states: displayStates, ready, isReady, retry, cancel, forget };
 }

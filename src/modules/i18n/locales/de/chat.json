@@ -128,6 +128,12 @@
     "placeholderDefault": "Nachricht eingeben...",
     "disabled": "Eingabe deaktiviert",
     "attachFiles": "Dateien anhängen",
+    "pasteToken": "Tokens einfügen",
+    "pasteTokenError": "Die Tokens konnten nicht gespeichert werden. Die Datei darf höchstens 64 KiB groß sein.",
+    "tokenVariableName": "Variablenname {{index}}",
+    "tokenMask": "••••{{suffix}} ({{length}} Zeichen)",
+    "invalidTokenNames": "Namen müssen eindeutig sein und mit einem Buchstaben oder Unterstrich beginnen. Erlaubt sind A–Z, a–z, 0–9 und _.",
+    "tokenEntryLimits": "Gib 1 bis 100 Variablen mit nicht leeren Werten an.",
     "attachImages": "Bilder anhängen",
     "send": "Senden",
     "stop": "Stoppen",
@@ -136,7 +142,6 @@
       "enter": "Enter zum Senden • Shift+Enter für neue Zeile • Tab zum Moduswechsel • / für Slash-Befehle"
     },
     "clickToChangeMode": "Klicken, um den Berechtigungsmodus zu ändern (oder Tab in der Eingabe drücken)",
-    "showAllCommands": "Alle Befehle anzeigen",
     "clearInput": "Eingabe leeren",
     "scrollToBottom": "Nach unten scrollen"
   },

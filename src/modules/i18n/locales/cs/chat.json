@@ -164,6 +164,12 @@
     "placeholderDefault": "Napište zprávu...",
     "disabled": "Vstup je vypnutý",
     "attachFiles": "Přiložit soubory",
+    "pasteToken": "Vložit tokeny",
+    "pasteTokenError": "Tokeny se nepodařilo uložit. Soubor může mít nejvýše 64 KiB.",
+    "tokenVariableName": "Název proměnné {{index}}",
+    "tokenMask": "••••{{suffix}} (počet znaků: {{length}})",
+    "invalidTokenNames": "Názvy musí být jedinečné a začínat písmenem nebo podtržítkem. Povoleny jsou pouze A–Z, a–z, 0–9 a _.",
+    "tokenEntryLimits": "Zadejte 1 až 100 proměnných s neprázdnými hodnotami.",
     "attachImages": "Přiložit obrázky",
     "send": "Odeslat",
     "stop": "Zastavit",
@@ -174,7 +180,6 @@
       "updateQueued": "Enter pro aktualizaci zprávy ve frontě"
     },
     "clickToChangeMode": "Kliknutím změníte režim oprávnění (nebo stiskněte Tab ve vstupním poli)",
-    "showAllCommands": "Zobrazit všechny příkazy",
     "clearInput": "Vymazat vstup",
     "scrollToBottom": "Posunout na konec",
     "queue": {

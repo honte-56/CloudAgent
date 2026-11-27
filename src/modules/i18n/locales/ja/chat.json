@@ -122,6 +122,12 @@
     "placeholderDefault": "メッセージを入力...",
     "disabled": "入力無効",
     "attachFiles": "ファイルを添付",
+    "pasteToken": "トークンを貼り付け",
+    "pasteTokenError": "トークンを保存できませんでした。ファイルの上限は 64 KiB です。",
+    "tokenVariableName": "変数名 {{index}}",
+    "tokenMask": "••••{{suffix}}（{{length}} 文字）",
+    "invalidTokenNames": "変数名は重複できません。半角英字または _ で始め、半角英数字と _ のみを使用してください。",
+    "tokenEntryLimits": "値が空でない変数を 1～100 個入力してください。",
     "attachImages": "画像を添付",
     "send": "送信",
     "stop": "停止",
@@ -129,8 +135,7 @@
       "ctrlEnter": "Ctrl+Enterで送信 • Shift+Enterで改行 • Tabでモード切替 • / でスラッシュコマンド",
       "enter": "Enterで送信 • Shift+Enterで改行 • Tabでモード切替 • / でスラッシュコマンド"
     },
-    "clickToChangeMode": "クリックで権限モードを変更（または入力欄でTab）",
-    "showAllCommands": "すべてのコマンドを表示"
+    "clickToChangeMode": "クリックで権限モードを変更（または入力欄でTab）"
   },
   "providerSelection": {
     "title": "AIアシスタントを選択",

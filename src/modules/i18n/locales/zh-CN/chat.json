@@ -138,6 +138,12 @@
     "placeholderDefault": "输入您的消息...",
     "disabled": "输入已禁用",
     "attachFiles": "附加文件",
+    "pasteToken": "粘贴令牌",
+    "pasteTokenError": "无法保存令牌。文件最大为 64 KiB。",
+    "tokenVariableName": "变量名 {{index}}",
+    "tokenMask": "••••{{suffix}}（{{length}} 位）",
+    "invalidTokenNames": "变量名不能重复，只能包含英文字母、数字和下划线，并以字母或下划线开头。",
+    "tokenEntryLimits": "请输入 1–100 个变量，每个变量的值都不能为空。",
     "attachImages": "附加图片",
     "send": "发送",
     "stop": "停止",
@@ -148,7 +154,6 @@
       "updateQueued": "Enter 更新排队消息"
     },
     "clickToChangeMode": "点击更改权限模式（或在输入框中按 Tab）",
-    "showAllCommands": "显示所有命令",
     "clearInput": "清空输入",
     "scrollToBottom": "滚动到底部",
     "queue": {

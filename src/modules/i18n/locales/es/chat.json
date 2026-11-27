@@ -155,6 +155,12 @@
     "placeholderDefault": "Escribe tu mensaje...",
     "disabled": "Entrada deshabilitada",
     "attachFiles": "Adjuntar archivos",
+    "pasteToken": "Pegar tokens",
+    "pasteTokenError": "No se pudieron guardar los tokens. El archivo no debe superar los 64 KiB.",
+    "tokenVariableName": "Nombre de la variable {{index}}",
+    "tokenMask": "••••{{suffix}} ({{length}} caracteres)",
+    "invalidTokenNames": "Usa nombres únicos que empiecen por una letra o un guion bajo. Solo se admiten A–Z, a–z, 0–9 y _.",
+    "tokenEntryLimits": "Introduce entre 1 y 100 variables con valores no vacíos.",
     "attachImages": "Adjuntar imágenes",
     "send": "Enviar",
     "stop": "Detener",
@@ -165,7 +171,6 @@
       "updateQueued": "Enter para actualizar el mensaje en cola"
     },
     "clickToChangeMode": "Haz clic para cambiar el modo de permisos (o pulsa Tab en el campo de texto)",
-    "showAllCommands": "Mostrar todos los comandos",
     "clearInput": "Limpiar entrada",
     "scrollToBottom": "Ir al final",
     "queue": {

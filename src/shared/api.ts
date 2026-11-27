@@ -5,7 +5,7 @@ import {
 } from '@/shared/authToken';
 
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
-import type { GlobalInstructionsProvider, SessionMessagesRequestOptions } from '@/shared/types';
+import type { GlobalInstructionsProvider, ProjectSecretEntry, SessionMessagesRequestOptions } from '@/shared/types';
 
 // Headers are a plain record rather than the full `HeadersInit` union so the
 // defaults below can be merged with a caller's headers by spreading.
@@ -305,6 +305,8 @@ export const api = {
   // After the projectName → projectId migration the path/query identifier is
   // the DB-assigned `projectId`; parameter names reflect that for clarity.
   projects: () => get('/api/projects'),
+  createProjectSecret: (projectId: string, entries: ProjectSecretEntry[], signal: AbortSignal) =>
+    post(`/api/projects/${encodeURIComponent(projectId)}/secrets`, { entries }, { signal }),
   updateProjectSettings: (projectId: string, settings: { displayName: string; path: string; credentialId: number | null }) => put(`/api/projects/${encodeURIComponent(projectId)}/settings`, settings),
   projectGithubCredential: (projectId: string) => get(`/api/projects/${encodeURIComponent(projectId)}/github-credential`),
   setProjectGithubCredential: (projectId: string, credentialId: number | null) => put(`/api/projects/${encodeURIComponent(projectId)}/github-credential`, { credentialId }),

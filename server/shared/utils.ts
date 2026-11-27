@@ -1,4 +1,4 @@
-import { getGlobalImageAssetsDir, normalizeAttachmentDescriptors, type ChatAttachmentDescriptor } from '@/shared/image-attachments.js';
+import { getGlobalImageAssetsDir, normalizeAttachmentDescriptors, toPosixPath, type ChatAttachmentDescriptor } from '@/shared/image-attachments.js';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -1625,36 +1625,56 @@ export function findApplicationRoot(startDirectory: string): string {
 }
 
 //----------------- CHAT ATTACHMENT VALIDATION ------------
+const SECRET_LABEL_LIMIT = 100;
+const SHELL_IDENTIFIER = '[A-Za-z_][A-Za-z0-9_]*';
+// Only this names-only grammar can be carried back from a client into the provider prompt.
+const SECRET_LABEL_PATTERN = new RegExp(
+  String.raw`^ENV: ${SHELL_IDENTIFIER}(?:, ${SHELL_IDENTIFIER}){0,${SECRET_LABEL_LIMIT - 1}}$`,
+);
+
 /**
- * Trust boundary for client-supplied image attachments: chat.send options come
- * straight from the browser, and the provider runtimes read the referenced
- * files off disk (Claude base64-encodes them into the prompt). Only images
- * that live directly inside the global upload store (`~/.cloudcli/assets`,
- * where POST /api/assets/images puts them) are allowed through — anything
- * else (absolute paths elsewhere, traversal, subdirectories) is dropped.
- *
- * Used by WebSocket sends and provider live input. `assetsRootOverride` is for tests.
+ * Projects uses this locale-neutral display name for secret attachments. Call only with validated
+ * shell identifiers in file order. Every name is listed because the agent never reads the file.
  */
-export function filterAttachmentsToUploadStore(
+export function formatProjectSecretLabel(names: string[]): string {
+  return `ENV: ${names.join(', ')}`;
+}
+
+/**
+ * WebSocket sends, provider steering and queue admission share this boundary.
+ * Project paths must come from the session row. Only existing, regular files
+ * directly in that project's real .secrets directory may supplement uploads.
+ */
+export function filterChatAttachments(
   attachments: unknown,
-  assetsRootOverride?: string,
+  projectPath?: string | null,
+  assetsRoot = getGlobalImageAssetsDir(),
 ): ChatAttachmentDescriptor[] {
-  const assetsRoot = path.resolve(assetsRootOverride ?? getGlobalImageAssetsDir());
-
-  return normalizeAttachmentDescriptors(attachments).filter((descriptor) => {
-    // Relative paths are anchored in the store; absolute ones must already be in it.
-    const resolved = path.resolve(assetsRoot, descriptor.path);
-    const relative = path.relative(assetsRoot, resolved);
-    const isDirectChild =
-      relative.length > 0 &&
-      !relative.startsWith('..') &&
-      !path.isAbsolute(relative) &&
-      !relative.includes(path.sep) &&
-      !relative.includes('/');
-
-    if (!isDirectChild) {
-      console.warn(`[Chat] Dropping attachment outside the upload store: ${descriptor.path}`);
+  const store = path.resolve(assetsRoot);
+  return normalizeAttachmentDescriptors(attachments).flatMap(descriptor => {
+    const candidate = descriptor.path;
+    // The prompt serializer uses POSIX separators, including for Windows providers.
+    if (candidate.split(/[\\/]/).includes('..') || (path.sep === '/' && candidate.includes('\\'))) return [];
+    const resolved = path.resolve(store, candidate);
+    const parent = path.dirname(resolved);
+    const name = path.basename(resolved);
+    if (parent === store && !name.startsWith('..')) {
+      // Never pass a bare upload name to a provider that resolves it against its cwd.
+      return [path.isAbsolute(candidate) ? descriptor : { ...descriptor, path: toPosixPath(resolved) }];
     }
-    return isDirectChild;
+    if (!projectPath || !path.isAbsolute(candidate) || path.basename(parent) !== '.secrets') return [];
+    try {
+      const directory = path.join(fs.realpathSync(projectPath), '.secrets');
+      if (parent !== directory && parent !== path.resolve(projectPath, '.secrets')) return [];
+      const expected = path.join(directory, name);
+      if (fs.realpathSync(resolved) !== expected) return [];
+      const file = fs.lstatSync(resolved);
+      if (!file.isFile() || file.nlink !== 1) return [];
+      const label = name.endsWith('.env') && descriptor.name && descriptor.name.length <= 65536
+        && SECRET_LABEL_PATTERN.test(descriptor.name) ? descriptor.name : name;
+      return [{ path: toPosixPath(expected), name: label, mimeType: 'text/plain', size: file.size }];
+    } catch {
+      return [];
+    }
   });
 }

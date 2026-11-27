@@ -16,7 +16,8 @@ import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
-import { PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
+import { isProjectSecretPath } from '@/shared/utils';
+import { MAX_CHAT_ATTACHMENTS, PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
 import { readUserPreference } from '@/shared/userSettings';
 import type { CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, QueuedDraft, SessionActivityMap, StatusCommandData,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand } from '@/shared/types';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
@@ -106,7 +107,6 @@ const createFakeSubmitEvent = () => {
   return { preventDefault: () => undefined } as unknown as FormEvent<HTMLFormElement>;
 };
 
-const MAX_ATTACHMENT_COUNT = 10;
 const MAX_ATTACHMENT_SIZE = 100 * 1024 * 1024;
 const PASTED_TEXT_ATTACHMENT_THRESHOLD = 2000;
 
@@ -537,7 +537,6 @@ export function useChatComposerState({
     selectedCommandIndex,
     resetCommandMenuState,
     handleCommandSelect,
-    handleToggleCommandMenu,
     handleCommandInputChange,
     handleCommandMenuKeyDown,
   } = useSlashCommands({
@@ -601,7 +600,7 @@ export function useChatComposerState({
     for (const file of files) {
       if (file.size > MAX_ATTACHMENT_SIZE) {
         errors.set(file.name, 'File too large (max 100MB)');
-      } else if (attachedFiles.length + accepted.length >= MAX_ATTACHMENT_COUNT) {
+      } else if (attachedFiles.length + accepted.length >= MAX_CHAT_ATTACHMENTS) {
         errors.set(file.name, 'Too many files (max 10 attachments)');
       } else {
         accepted.push(file);
@@ -610,9 +609,28 @@ export function useChatComposerState({
     // Validate here so picker, paste and drop all report rejected files.
     // react-dropzone's filtering previously hid failures from this callback.
     setFileErrors(errors);
-    if (accepted.length) setAttachedFiles((previous) => [...previous, ...accepted].slice(0, MAX_ATTACHMENT_COUNT));
+    if (accepted.length) setAttachedFiles((previous) => [...previous, ...accepted].slice(0, MAX_CHAT_ATTACHMENTS));
     return accepted;
   }, [attachedFiles]);
+
+  const attachProjectSecret = useCallback((descriptor: Required<ChatAttachment>) => {
+    const file = new File([], descriptor.name, { type: descriptor.mimeType });
+    attachmentUploadCacheRef.current.set(file, descriptor);
+    handleAttachmentFiles([file]);
+  }, [handleAttachmentFiles]);
+
+  // Drop secret references when navigating away, but keep them when a new chat acquires its ID.
+  const previousTarget = useRef({ selectedProjectId, draftScope });
+  useEffect(() => {
+    const previous = previousTarget.current;
+    previousTarget.current = { selectedProjectId, draftScope };
+    if (previous.selectedProjectId === selectedProjectId && (previous.draftScope === draftScope
+      || (draftScope && submittingScopesRef.current.get(previous.draftScope ?? '')?.has(draftScope)))) return;
+    setAttachedFiles(files => files.filter(file => {
+      const descriptor = attachmentUploadCacheRef.current.get(file) as ChatAttachment | undefined;
+      return !isProjectSecretPath(descriptor?.path);
+    }));
+  }, [selectedProjectId, draftScope]);
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1487,7 +1505,6 @@ export function useChatComposerState({
     selectedCommandIndex,
     resetCommandMenuState,
     handleCommandSelect,
-    handleToggleCommandMenu,
     showFileDropdown,
     filteredFiles: filteredFiles as MentionableFile[],
     selectedFileIndex,
@@ -1503,6 +1520,7 @@ export function useChatComposerState({
     getInputProps,
     isDragActive,
     openAttachmentPicker: open,
+    attachProjectSecret,
     handleSubmit,
     handleSteer,
     canSteer,

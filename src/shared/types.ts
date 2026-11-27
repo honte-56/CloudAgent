@@ -307,9 +307,12 @@ export type QueueItemStatus = 'completed' | 'in_progress' | 'pending';
 /** Permission preset a provider runs a turn under ('default', 'acceptEdits', 'auto', 'bypassPermissions' or 'plan'), chosen in the composer and sent with each message; the backend capability matrix decides which values a given provider accepts. */
 export type PermissionMode = 'default' | 'acceptEdits' | 'auto' | 'bypassPermissions' | 'plan';
 
-/** A non-image file attached to a chat message, described by its path in the server-managed attachment store plus display metadata so it can be listed and downloaded. */
+/** One editable shell variable in the chat token dialog and its project-secret request. */
+export type ProjectSecretEntry = { name: string; value: string };
+
+/** A non-image file attached to a chat message, represented by a server-validated path and optional display metadata. */
 export type ChatAttachment = {
-  /** Absolute path inside the server-managed chat attachment store. */
+  /** Path to an uploaded attachment or a file in the project’s .secrets directory. */
   path?: string;
   name?: string;
   mimeType?: string;
@@ -1978,7 +1981,7 @@ export type NativeQueuedMessage = { id: string; content: string; attachments: Ch
 
 //----------------- ATTACHMENT UPLOAD DISPLAY ------------
 /** One selected attachment's upload state; drives the composer's dim overlay, progress ring and error message. */
-export type AttachmentUploadState = { progress: number; status: 'compressing' | 'uploading' | 'ready' | 'error'; error?: string };
+export type AttachmentUploadState = { storedSize?: number; progress: number; status: 'compressing' | 'uploading' | 'ready' | 'error'; error?: string };
 
 //----------------- TASK PROGRESS PANEL ------------
 /** Read-only task progress snapshot. Targets are resolved from the parent's recorded launch, never from a client-supplied path or guessed session. */

@@ -1,5 +1,6 @@
 import { createProjectGithubCredentialRouter } from '@/modules/projects/project-github-credential.routes.js';
 import express from 'express';
+import { createProjectSecret } from '@/modules/projects/services/project-secret.service.js';
 
 import { createProject, updateProjectDisplayName } from '@/modules/projects/services/project-management.service.js';
 import { createProjectCloneRouter } from '@/modules/projects/project-clone.routes.js';
@@ -93,6 +94,15 @@ router.get(
     const offset = parseNonNegativeIntQuery(req.query.offset, 'offset', 0);
     const sessionsPage = await getProjectSessionsPage(projectId, { limit, offset });
     res.json(sessionsPage);
+  }),
+);
+
+router.post(
+  '/:projectId/secrets',
+  asyncHandler(async (req, res) => {
+    const projectId = typeof req.params.projectId === 'string' ? req.params.projectId : '';
+    const attachment = await createProjectSecret(projectId, Array.isArray(req.body?.entries) ? req.body.entries : []);
+    res.status(201).json(attachment);
   }),
 );
 

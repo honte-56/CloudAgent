@@ -57,7 +57,7 @@ const ComposerAttachment = ({ file, onRemove, error, uploadState, onRetry }: Com
           </div>
           <div className="min-w-0">
             <p className="truncate text-sm font-medium text-foreground" title={file.name}>{file.name}</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">{formatFileSize(file.size)}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">{formatFileSize(uploadState?.storedSize ?? file.size)}</p>
           </div>
         </div>
       )}

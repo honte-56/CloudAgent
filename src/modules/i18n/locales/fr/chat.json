@@ -129,6 +129,12 @@
     "placeholderDefault": "Tapez votre message...",
     "disabled": "Saisie désactivée",
     "attachFiles": "Joindre des fichiers",
+    "pasteToken": "Coller des jetons",
+    "pasteTokenError": "Impossible d’enregistrer les jetons. Le fichier ne doit pas dépasser 64 Kio.",
+    "tokenVariableName": "Nom de la variable {{index}}",
+    "tokenMask": "••••{{suffix}} ({{length}} caractères)",
+    "invalidTokenNames": "Les noms doivent être uniques et commencer par une lettre ou un tiret bas. Seuls A–Z, a–z, 0–9 et _ sont autorisés.",
+    "tokenEntryLimits": "Saisissez de 1 à 100 variables avec une valeur non vide pour chacune.",
     "attachImages": "Joindre des images",
     "send": "Envoyer",
     "stop": "Arrêter",
@@ -137,7 +143,6 @@
       "enter": "Entrée pour envoyer • Maj+Entrée pour nouvelle ligne • Tab pour changer de mode • / pour les commandes slash"
     },
     "clickToChangeMode": "Cliquez pour changer le mode de permission (ou appuyez sur Tab dans la saisie)",
-    "showAllCommands": "Afficher toutes les commandes",
     "clearInput": "Effacer la saisie",
     "scrollToBottom": "Défiler vers le bas"
   },

@@ -2,7 +2,7 @@ import { retainAttachmentUploads } from '@/modules/assets/index.js';
 import { resolveProjectGithubAuthentication } from '@/modules/github-auth/index.js';
 import { isDeepStrictEqual } from 'node:util';
 import { sessionsDb, sessionDraftsDb } from '@/modules/database/index.js';
-import { AppError, filterAttachmentsToUploadStore, prependRuntimeInstructions } from '@/shared/utils.js';
+import { AppError, filterChatAttachments, prependRuntimeInstructions } from '@/shared/utils.js';
 
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
@@ -150,7 +150,7 @@ export function createProviderRuntimeService(
       }
       const runtime = dependencies.resolveProvider(session.provider).runtime;
       if (!runtime.steer) throw new AppError('This provider does not support live input.', { code: 'STEER_UNSUPPORTED', statusCode: 409 });
-      const verified = filterAttachmentsToUploadStore(attachments);
+      const verified = filterChatAttachments(attachments, session.project_path);
       if (verified.length !== attachments.length) throw new AppError('Invalid attachment path.', { code: 'INVALID_ATTACHMENT', statusCode: 400 });
       // The card and automatic dispatcher compete for the same atomic claim.
       // Never inject a message the dispatcher already took or another device edited.

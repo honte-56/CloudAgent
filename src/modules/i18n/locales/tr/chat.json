@@ -128,6 +128,12 @@
     "placeholderDefault": "Mesajını yaz...",
     "disabled": "Girdi devre dışı",
     "attachFiles": "Dosya ekle",
+    "pasteToken": "Belirteçleri yapıştır",
+    "pasteTokenError": "Belirteçler kaydedilemedi. Dosya en fazla 64 KiB olabilir.",
+    "tokenVariableName": "{{index}}. değişkenin adı",
+    "tokenMask": "••••{{suffix}} ({{length}} karakter)",
+    "invalidTokenNames": "Her ad benzersiz olmalı ve harf veya alt çizgiyle başlamalıdır. Yalnızca A–Z, a–z, 0–9 ve _ kullanılabilir.",
+    "tokenEntryLimits": "Değerleri boş olmayan 1–100 değişken girin.",
     "attachImages": "Resim ekle",
     "send": "Gönder",
     "stop": "Durdur",
@@ -136,7 +142,6 @@
       "enter": "Göndermek için Enter • Yeni satır için Shift+Enter • Mod değiştirmek için Tab • Slash komutları için /"
     },
     "clickToChangeMode": "İzin modunu değiştirmek için tıkla (veya girdide Tab tuşuna bas)",
-    "showAllCommands": "Tüm komutları göster",
     "clearInput": "Girdiyi temizle",
     "scrollToBottom": "En alta git"
   },

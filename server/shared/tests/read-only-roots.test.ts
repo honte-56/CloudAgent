@@ -185,7 +185,33 @@ test('hidden home entries and secret-looking files are never served from the hom
   }
 });
 
-test('the Claude projects directory stays readable although the rest of .claude is not', async () => {
+test('Claude plan markdown is readable without exposing adjacent private files', async () => {
+  const plansDirectory = path.join(fixtureHome, '.claude', 'plans');
+  await mkdir(plansDirectory);
+  const plan = path.join(plansDirectory, 'binary-pondering-sunset.md');
+  await writeFile(plan, '# Plan');
+  assert.equal(await resolveReadOnlyRootPath(plan), plan);
+
+  const privateFiles = [
+    path.join(plansDirectory, 'settings.json'),
+    path.join(plansDirectory, 'api-token.md'),
+    path.join(fixtureHome, '.claude', 'private.md'),
+  ];
+  for (const privateFile of privateFiles) {
+    await writeFile(privateFile, 'private fixture');
+    assert.equal(await resolveReadOnlyRootPath(privateFile), null);
+  }
+  const nested = path.join(plansDirectory, 'folder.md');
+  await mkdir(nested);
+  await writeFile(path.join(nested, 'nested.md'), '# Nested');
+  assert.equal(await resolveReadOnlyRootPath(nested), null);
+  assert.equal(await resolveReadOnlyRootPath(path.join(nested, 'nested.md')), null);
+  const linkedPlan = path.join(plansDirectory, 'linked-plan.md');
+  await symlink(privateFiles[2], linkedPlan);
+  assert.equal(await resolveReadOnlyRootPath(linkedPlan), null);
+});
+
+test('the Claude projects directory stays readable', async () => {
   const transcript = path.join(claudeProjectsRoot, 'project', 'session.jsonl');
   await mkdir(path.dirname(transcript), { recursive: true });
   await writeFile(transcript, '{}', 'utf8');

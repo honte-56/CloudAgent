@@ -377,11 +377,6 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       if (readOnlyPath) {
         return readOnlyPath;
       }
-
-      const workspacePath = await resolvePathUnderRoots(targetPath, [dependencies.workspace.rootPath]);
-      if (workspacePath) {
-        return workspacePath;
-      }
     }
 
     return resolvePathInsideProject(projectRoot, targetPath);

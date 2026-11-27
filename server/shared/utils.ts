@@ -245,8 +245,8 @@ const SENSITIVE_FILE_NAME = new RegExp([
 ].join('|'), 'i');
 
 /**
- * Whether a resolved path under the home directory or the workspaces root is
- * off limits for download.
+ * Identifies sensitive paths under the home directory or the workspaces root.
+ * The read-only resolver separately checks regular Claude plan documents.
  *
  * Every hidden entry directly under the home directory is refused as a whole —
  * `.ssh`, `.aws`, `.gnupg`, `.config`, `.local`, and the CLI's own
@@ -277,18 +277,31 @@ export function isSensitiveReadPath(resolvedPath: string, homeDirectory: string)
  * Two tiers: the narrow roots (temp directories, the Claude projects
  * directory) are readable as they are; the home directory and the workspaces
  * root are readable too — an agent often leaves a deliverable there — except
- * for what `isSensitiveReadPath` refuses.
+ * for sensitive paths. Direct Markdown plan files have a read-only exception.
  */
-export async function resolveReadOnlyRootPath(targetPath: string): Promise<string | null> {
+export async function resolveReadOnlyRootPath(
+  targetPath: string,
+  workspaceRoot = process.env.WORKSPACES_ROOT,
+): Promise<string | null> {
   const narrowPath = await resolvePathUnderRoots(targetPath, READ_ONLY_ROOTS);
   if (narrowPath) {
     return narrowPath;
   }
 
-  const homeDirectory = os.homedir();
-  const broadRoots = [...new Set([homeDirectory, process.env.WORKSPACES_ROOT].filter((root): root is string => Boolean(root)))];
+  const homeDirectory = await realpath(os.homedir()).catch(() => os.homedir());
+  const broadRoots = [...new Set([homeDirectory, workspaceRoot].filter((root): root is string => Boolean(root)))];
   const broadPath = await resolvePathUnderRoots(targetPath, broadRoots);
-  return broadPath && !isSensitiveReadPath(broadPath, homeDirectory) ? broadPath : null;
+  if (!broadPath || !isSensitiveReadPath(broadPath, homeDirectory)) return broadPath;
+
+  // Claude keeps plans from multiple projects here. Only a regular document at
+  // this exact location may be shared through an external file reference.
+  if (path.dirname(broadPath) === path.join(homeDirectory, '.claude', 'plans')
+    && path.extname(broadPath).toLowerCase() === '.md'
+    && !SENSITIVE_FILE_NAME.test(path.basename(broadPath))) {
+    const details = await stat(broadPath).catch(() => null);
+    if (details?.isFile()) return broadPath;
+  }
+  return null;
 }
 
 function stripWindowsLongPathPrefix(inputPath: string): string {

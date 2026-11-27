@@ -73,7 +73,7 @@ const fileTreeProjects: FileTreeProjectGateway = {
 const fileTreeWorkspace: FileTreeWorkspaceGateway = {
   rootPath: WORKSPACES_ROOT,
   validatePath: (candidatePath) => validateWorkspacePath(candidatePath),
-  resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath),
+  resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath, WORKSPACES_ROOT),
 };
 
 const fileTreeLogger: FileTreeLogger = {

@@ -479,7 +479,7 @@ function createRealFileSystemService(projectRoot: string, workspaceRoot = projec
     workspace: {
       rootPath: workspaceRoot,
       validatePath: (candidatePath) => validateWorkspacePath(candidatePath),
-      resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath),
+      resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath, workspaceRoot),
     },
     temporaryFileRoots: [...new Set(['/tmp', os.tmpdir()])],
     resolveMimeType: () => 'text/plain',
@@ -713,4 +713,28 @@ test('a file in another folder of the workspace can be read, but never written t
     await fsPromises.rm(workspaceRoot, { recursive: true, force: true });
     await fsPromises.rm(outsideDirectory, { recursive: true, force: true });
   }
+});
+
+test('a project can preview and download a shared Claude plan while its neighbors stay private', async t => {
+  const home = await fsPromises.mkdtemp(path.join(testDirectory, 'plan-home-'));
+  t.after(() => fsPromises.rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const projectRoot = path.join(home, 'workspace', 'project');
+  const plans = path.join(home, '.claude', 'plans');
+  await fsPromises.mkdir(projectRoot, { recursive: true });
+  await fsPromises.mkdir(plans, { recursive: true });
+  const plan = path.join(plans, 'next-release.md');
+  await fsPromises.writeFile(plan, '# Release');
+  const service = createRealFileSystemService(projectRoot, home);
+  assert.equal((await service.readTextFile('project-1', plan)).content, '# Release');
+  const file = await service.openFile('project-1', plan);
+  const chunks = [];
+  for await (const chunk of file.stream) chunks.push(chunk);
+  assert.equal(Buffer.concat(chunks).toString(), '# Release');
+  await assert.rejects(service.saveTextFile('project-1', plan, 'edited'), { code: 'PATH_OUTSIDE_PROJECT' });
+
+  const privateFile = path.join(plans, 'settings.json');
+  await fsPromises.writeFile(privateFile, '{}');
+  await assert.rejects(service.readTextFile('project-1', privateFile), { code: 'PATH_OUTSIDE_PROJECT' });
+  await assert.rejects(service.openFile('project-1', privateFile), { code: 'PATH_OUTSIDE_PROJECT' });
 });

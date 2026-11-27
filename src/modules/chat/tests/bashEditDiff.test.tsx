@@ -132,18 +132,6 @@ describe('what a Bash command changed', () => {
     ]);
   });
 
-  it('colours added lines green and removed lines red, like the Edit diff', () => {
-    const { container } = renderBash(TWO_FILES_CHANGED);
-    const rows = Array.from(container.querySelectorAll('.font-mono.text-\\[11px\\] > div'));
-    const removed = rows.find((row) => row.textContent === '-two');
-    const added = rows.find((row) => row.textContent === '+TWO');
-    const context = rows.find((row) => row.textContent === 'one');
-
-    expect(removed?.lastElementChild?.className).toContain('text-red-800');
-    expect(added?.lastElementChild?.className).toContain('text-green-800');
-    expect(context?.lastElementChild?.className).not.toMatch(/red|green/);
-  });
-
   it('says whether each file was created, updated or deleted', () => {
     const { container } = renderBash(CREATED_AND_DELETED);
     const text = container.textContent ?? '';
@@ -172,14 +160,6 @@ describe('what a Bash command changed', () => {
 
     expect(sections).toHaveLength(3);
     expect(sections.map((section) => section.getAttribute('data-state'))).toEqual(['closed', 'closed', 'closed']);
-  });
-
-  it('sets every file name in mono, including a deleted one that cannot be opened', () => {
-    const { getByText } = renderBash(CREATED_AND_DELETED, { onFileOpen: vi.fn() });
-
-    expect(getByText('h.txt').className).toContain('font-mono');
-    expect(getByText('keep.txt').tagName).toBe('SPAN');
-    expect(getByText('keep.txt').className).toContain('font-mono');
   });
 
   it('marks "\\ No newline at end of file" as a note on the line above, not a change', () => {

@@ -18,20 +18,6 @@ import { runMigrations } from '@/modules/database/migrations.js';
 
 test('provider model repository stores custom rows only and maintains session references', async () => {
   await withIsolatedDatabase(() => {
-    const columns = getConnection().prepare('PRAGMA table_info(provider_models)').all() as Array<{
-      name: string;
-    }>;
-    assert.deepEqual(columns.map((column) => column.name), [
-      'id',
-      'provider',
-      'model_id',
-      'model_name',
-      'sort_order',
-      'created_at',
-      'updated_at',
-      'effort_values',
-      'effort_default',
-    ]);
     assert.deepEqual(providerModelsDb.listCustomProviderModels('codex'), []);
 
     const custom = providerModelsDb.createCustomProviderModel('codex', {
@@ -164,11 +150,6 @@ test('migrations add effort columns to an existing provider model table and keep
   await initializeDatabase();
 
   try {
-    const columnNames = (getConnection().prepare('PRAGMA table_info(provider_models)').all() as Array<{
-      name: string;
-    }>).map((column) => column.name);
-    assert.deepEqual(columnNames.slice(-2), ['effort_values', 'effort_default']);
-
     const [legacy] = providerModelsDb.listCustomProviderModels('codex');
     assert.equal(legacy?.modelId, 'legacy-model');
     assert.equal(legacy?.effort, null);

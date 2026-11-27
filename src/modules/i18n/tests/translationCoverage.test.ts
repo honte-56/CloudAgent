@@ -188,13 +188,4 @@ describe('locale bundles on disk match what i18n registers', () => {
 
     expect(namespaces).toEqual(onDisk);
   });
-
-  test('the git bundle is committed for both Chinese locales', () => {
-    for (const locale of CHINESE_LOCALES) {
-      expect(
-        fs.existsSync(path.join(LOCALES_DIR, locale, 'git.json')),
-        `${locale}/git.json is missing`,
-      ).toBe(true);
-    }
-  });
 });

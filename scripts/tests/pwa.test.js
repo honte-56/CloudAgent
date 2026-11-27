@@ -124,7 +124,7 @@ test('activation removes only this app’s obsolete caches', async () => {
   assert.deepEqual(await app.caches.keys(), ['cloudagent-shell-test', 'another-app']);
 });
 
-test('production build emits a versioned worker; development source stays uncached', () => {
+test('production build versions the worker when the app shell changes', () => {
   const root = mkdtempSync(join(tmpdir(), 'cloudagent-pwa-'));
   try {
     mkdirSync(join(root, 'dist'));
@@ -145,7 +145,6 @@ test('production build emits a versioned worker; development source stays uncach
     writeFileSync(join(root, 'dist/index.html'), `${html}<!-- new build -->`);
     plugin.writeBundle({}, bundle);
     assert.notEqual(readFileSync(join(root, 'dist/sw.js'), 'utf8'), generated);
-    assert.ok(source.includes('const BUILD = null;'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

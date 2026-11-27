@@ -470,6 +470,6 @@ function SidebarProjectItem({
  *
  * Both renames are resolved to scalars by SidebarProjectList and the sorted
  * session array is cached per project, so a keystroke changes props on exactly
- * one row and every other row's compare succeeds. See sidebarRowProps.test.tsx.
+ * one row and every other row's compare succeeds.
  */
 export default memo(SidebarProjectItem);

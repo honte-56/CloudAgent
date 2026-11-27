@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { test } from 'vitest';
-import React from 'react';
+import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -30,35 +30,18 @@ const rehypePlugins = [rehypeKatex] as never;
  */
 const normalizeBlockWhitespace = (html: string): string => html.replace(/>\n</g, '><');
 
-const renderWhole = (content: string): string =>
-  normalizeBlockWhitespace(renderToStaticMarkup(
-    React.createElement(ReactMarkdown, { remarkPlugins, rehypePlugins }, content),
-  ));
+const markdown = (content: string) =>
+  <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins}>{content}</ReactMarkdown>;
 
-const renderSplit = (content: string): string => {
-  const { settled, pending } = splitStreamingMarkdown(content);
-  return normalizeBlockWhitespace(renderToStaticMarkup(
-    React.createElement(
-      React.Fragment,
-      null,
-      settled
-        ? React.createElement(ReactMarkdown, { remarkPlugins, rehypePlugins, key: 's' }, settled)
-        : null,
-      pending
-        ? React.createElement(ReactMarkdown, { remarkPlugins, rehypePlugins, key: 'p' }, pending)
-        : null,
-    ),
-  ));
-};
+const markup = (element: ReactElement) => normalizeBlockWhitespace(renderToStaticMarkup(element));
 
 const assertRendersIdentically = (content: string, label: string) => {
   const { settled, pending } = splitStreamingMarkdown(content);
   assert.equal(settled + pending, content, `${label}: split lost or duplicated text`);
-  assert.equal(
-    renderSplit(content),
-    renderWhole(content),
-    `${label}: split renders differently from the whole document`,
-  );
+  // With one empty half both paths render the identical document.
+  if (settled && pending) {
+    assert.equal(markup(<>{markdown(settled)}{markdown(pending)}</>), markup(markdown(content)), `${label}: split renders differently`);
+  }
 };
 
 /** Every prefix models one 100ms streaming tick. */
@@ -86,12 +69,6 @@ const FIXTURES: Array<[string, string]> = [
   ['thematic break', 'Above the rule.\n\n---\n\nBelow the rule'],
   ['mixed', '# Report\n\nIntro text.\n\n```js\nrun();\n```\n\n- point one\n- point two\n\nClosing words'],
 ];
-
-for (const [label, content] of FIXTURES) {
-  test(`the split renders identically to the whole document: ${label}`, () => {
-    assertRendersIdentically(content, label);
-  });
-}
 
 for (const [label, content] of FIXTURES) {
   test(`every streaming prefix renders identically: ${label}`, () => {

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, promises as fs } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, mock } from 'node:test';
+
 import express from 'express';
 
 import { assetsRoutes } from '@/modules/assets/index.js';
@@ -16,61 +17,62 @@ after(async () => {
   await fs.rm(directory, { recursive: true, force: true });
 });
 
-for (const megabytes of [22, 100]) {
-  test(`uploads and assembles a ${megabytes}MB document through bounded HTTP chunks`, async () => {
-    const app = express();
-    app.use((req, _res, next) => { Object.assign(req, { user: { id: 1 } }); next(); });
-    app.use('/assets', assetsRoutes);
-    const server = app.listen(0, '127.0.0.1');
-    await new Promise<void>(resolve => server.once('listening', resolve));
-    const address = server.address() as { port: number };
-    const uploadId = randomUUID();
-    const totalSize = megabytes * 1024 * 1024;
-    const chunkSize = 8 * 1024 * 1024;
-    const expected = createHash('sha256');
-    let storedPath: string | undefined;
-    const upload = async (index: number, bytes: Buffer) => {
-      const body = new FormData();
-      for (const [key, value] of Object.entries({ uploadId, index, totalSize, name: 'chunk-test.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })) body.append(key, String(value));
-      body.append('chunk', new Blob([new Uint8Array(bytes)]), 'chunk');
-      const response = await fetch(`http://127.0.0.1:${address.port}/assets/files/chunks`, { method: 'POST', body });
-      assert.equal(response.status, 200, await response.clone().text());
-      return response.json() as Promise<{ pending?: boolean; attachments?: Array<{ path: string; size: number }> }>;
-    };
-    try {
-      const count = Math.ceil(totalSize / chunkSize);
-      for (let index = 0; index < count; index++) {
-        const bytes = Buffer.alloc(Math.min(chunkSize, totalSize - index * chunkSize), index);
-        expected.update(bytes);
-        const result = await upload(index, bytes);
-        if (index === 0) assert.deepEqual(await upload(index, bytes), { pending: true });
-        if (index < count - 1) assert.equal(result.pending, true);
-        else {
-          storedPath = result.attachments![0].path;
-          assert.equal(result.attachments![0].size, totalSize);
-          assert.deepEqual(await upload(index, bytes), result, 'lost final responses replay the same file');
-        }
-      }
-      assert.equal((await fs.stat(storedPath!)).size, totalSize);
-      const actual = createHash('sha256');
-      for await (const bytes of createReadStream(storedPath!)) actual.update(bytes);
-      assert.equal(actual.digest('hex'), expected.digest('hex'));
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    }
+const CHUNK_SIZE = 8 * 1024 * 1024;
+
+test('HTTP chunk retries assemble one byte-exact file and replay its final response', async (t) => {
+  const app = express();
+  app.use((req, _res, next) => { Object.assign(req, { user: { id: 1 } }); next(); });
+  app.use('/assets', assetsRoutes);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   });
-}
+
+  const address = server.address() as { port: number };
+  const uploadId = randomUUID();
+  const first = Buffer.alloc(CHUNK_SIZE, 1);
+  const last = Buffer.from([0, 255]);
+  const totalSize = first.length + last.length;
+  async function upload(index: number, bytes: Uint8Array<ArrayBuffer>) {
+    const body = new FormData();
+    body.append('uploadId', uploadId);
+    body.append('index', String(index));
+    body.append('totalSize', String(totalSize));
+    body.append('name', 'chunk-test.docx');
+    body.append('mimeType', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    body.append('chunk', new Blob([bytes]), 'chunk');
+    const response = await fetch(`http://127.0.0.1:${address.port}/assets/files/chunks`, { method: 'POST', body });
+    assert.equal(response.status, 200);
+    return response.json() as Promise<{ pending?: boolean; attachments?: Array<{ path: string; size: number }> }>;
+  }
+
+  assert.deepEqual(await upload(0, first), { pending: true });
+  assert.deepEqual(await upload(0, first), { pending: true });
+  const complete = await upload(1, last);
+  assert.deepEqual(await upload(1, last), complete);
+  assert.ok(complete.attachments?.length === 1);
+  const [file] = complete.attachments;
+  assert.equal(file.size, totalSize);
+  assert.ok((await fs.readFile(file.path)).equals(Buffer.concat([first, last])));
+});
+
+test('the first chunk is accepted at the 100 MiB limit and rejected one byte above it', async () => {
+  const input = {
+    userId: 1, uploadId: randomUUID(), index: 0, totalSize: 100 * 1024 * 1024,
+    name: 'limit.bin', mimeType: 'application/octet-stream', bytes: Buffer.alloc(CHUNK_SIZE),
+  };
+  assert.deepEqual(await storeAttachmentChunk(input), { pending: true });
+  await assert.rejects(
+    storeAttachmentChunk({ ...input, uploadId: randomUUID(), totalSize: input.totalSize + 1 }),
+    /Invalid upload chunk/,
+  );
+});
 
 test('chunk geometry and path traversal are rejected before storing data', async () => {
   const input = { userId: 1, uploadId: randomUUID(), index: 0, totalSize: 1, name: 'test', mimeType: '', bytes: Buffer.from('x') };
-  for (const invalid of [
-    { uploadId: '../../escape' },
-    { userId: 0 },
-    { totalSize: 100 * 1024 * 1024 + 1, bytes: Buffer.alloc(8 * 1024 * 1024) },
-    { index: -1 },
-    { totalSize: 8 * 1024 * 1024 },
-  ]) {
+  for (const invalid of [{ uploadId: '../../escape' }, { userId: 0 }, { index: -1 }, { totalSize: 8 * 1024 * 1024 }]) {
     await assert.rejects(storeAttachmentChunk({ ...input, ...invalid }), /Invalid upload chunk/);
   }
 });

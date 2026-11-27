@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { act, renderHook } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
+
 import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { stripRuntimeInstructions } from '@/shared/utils';
 import type { NormalizedMessage } from '@/shared/types';
@@ -33,18 +33,4 @@ test('a live provider echo strips runtime metadata but local and already-cleaned
   act(() => view.result.current.appendRealtime('cleaned', { ...native, runtimeContextStripped: true }));
   expect(view.result.current.getMessages('cleaned')[0].content).toBe(native.content);
   expect(stripRuntimeInstructions(`Explain this:\n${instruction}\n\ntext`)).toContain(instruction);
-});
-
-const path = process.env.CLOUDCLI_USER_CONTEXT_FIXTURE;
-const fixture = path ? JSON.parse(readFileSync(path, 'utf8')) : null;
-for (const version of ['old', 'new']) test.skipIf(!fixture)(`actual JSONL attachment prompt appears once with ${version} backend`, async () => {
-  state.rows = fixture[version];
-  const view = renderHook(useSessionStore);
-  act(() => view.result.current.appendRealtime('s', fixture.local));
-  await act(async () => { await view.result.current.fetchFromServer('s'); });
-  const rows = view.result.current.getMessages('s');
-  expect(rows).toHaveLength(1);
-  expect(rows[0].content).toBe(fixture.local.content);
-  expect(rows[0].files).toHaveLength(1);
-  expect(rows[0].files?.[0].name).toBe('logs-2026-11-06.jsonl');
 });

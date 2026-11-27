@@ -158,21 +158,20 @@ test('CSV opens as an editable table, preserves formatting and shares source edi
 });
 
 test('CSV pagination edits the correct record and supports headerless and ragged records', async () => {
-  const original = 'name,status\n' + Array.from({ length: 205 }, (_, i) => `row${i},active`).join('\n') + '\nshort';
+  const original = 'name,status\n' + Array.from({ length: 101 }, (_, i) => `row${i},active`).join('\n') + '\nshort';
   mock.read.mockResolvedValue(json({ content: original }));
   mock.save.mockImplementation(async () => json({ success: true }));
   open('large.csv');
   await screen.findByRole('table', { name: 'CSV table' });
-  expect(screen.queryByRole('textbox', { name: 'Row 102, column 2' })).toBeNull();
+  expect(screen.queryByLabelText('Row 102, column 2')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Row 102, column 2' }), { target: { value: 'pending' } });
+  fireEvent.change(screen.getByLabelText('Row 102, column 2'), { target: { value: 'pending' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(mock.save).toHaveBeenCalledWith('p1', '/repo/large.csv', original.replace('row100,active', 'row100,pending')));
-  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
   expect(screen.getByLabelText('No field in this row')).toBeTruthy();
   fireEvent.click(screen.getByRole('checkbox', { name: 'First row is header' }));
   expect(screen.getByRole('columnheader', { name: 'Column 1' })).toBeTruthy();
-  expect((screen.getByRole('textbox', { name: 'Row 1, column 1' }) as HTMLTextAreaElement).value).toBe('name');
+  expect((screen.getByLabelText('Row 1, column 1') as HTMLTextAreaElement).value).toBe('name');
 });
 
 test('malformed CSV offers source repair and never silently rewrites the document', async () => {

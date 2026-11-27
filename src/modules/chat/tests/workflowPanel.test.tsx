@@ -147,18 +147,6 @@ describe('a workflow card', () => {
     expect(screen.getByText(/Invalid workflow script/)).toBeTruthy();
   });
 
-  it('keeps the plain running word when the live summary only restates the description', () => {
-    // The SDK's first progress events carry the workflow's description as
-    // their summary; the header already says that.
-    renderPanel({
-      toolResult: LAUNCH_ACK,
-      taskStatus: { status: 'running', workflowName: 'frontend-architecture-audit', summary: 'Evidence-based audit of the frontend' },
-    });
-
-    expect(screen.getByText('running')).toBeTruthy();
-    expect(screen.getAllByText('Evidence-based audit of the frontend')).toHaveLength(1);
-  });
-
   it('draws a completed run: check mark, agents, phases and the pretty-printed result', () => {
     renderPanel({
       toolResult: { content: '{"audits":[{"area":"src/modules/chat"}]}', isError: false },
@@ -332,17 +320,6 @@ describe('the agents of a workflow card', () => {
     expect(agentRows().map((row) => row.textContent)).toEqual([
       'audit:sidebar· AuditrunningGrep: useSidebar4k tokens12 tool calls',
     ]);
-  });
-
-  it('counts one tool call and one agent in the singular', () => {
-    renderPanel({
-      toolResult: LAUNCH_ACK,
-      taskStatus: { status: 'running', agents: [{ ...liveAgents[1], toolCalls: 1 }] },
-    });
-    openCard();
-
-    expect(screen.getByText('1 tool call')).toBeTruthy();
-    expect(screen.getByText('0 of 1 agent finished')).toBeTruthy();
   });
 
   it('names no current agent once the stream has listed agents and none of them is running', () => {

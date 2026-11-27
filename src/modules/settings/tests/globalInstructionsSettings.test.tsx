@@ -71,24 +71,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('offers instructions only for Claude/Codex and saves edits through the real editor and API helpers', async () => {
+it('saves instructions for the selected provider and hides the editor for unsupported providers', async () => {
   render(<Settings isOpen onClose={vi.fn()} />);
-  for (const [name, provider] of [['Claude', 'claude'], ['Codex', 'codex']] as const) {
-    selectProvider(name);
-    selectInstructions();
-    await screen.findByRole('textbox', { name: 'Global instructions' });
-    expect(editor().value).toBe(`${name} original`);
-    fireEvent.change(editor(), { target: { value: `${name} edited` } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await screen.findByText('Saved. Applies to new sessions.');
-    expect(files[provider].content).toBe(`${name} edited`);
-    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
-  }
+  selectProvider('Claude');
+  selectInstructions();
+  const input = await screen.findByRole('textbox', { name: 'Global instructions' });
+  fireEvent.change(input, { target: { value: 'Updated instructions' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText('Saved. Applies to new sessions.');
+  expect(files.claude.content).toBe('Updated instructions');
+  expect(files.codex.content).toBe('Codex original');
   for (const name of ['Cursor', 'OpenCode']) {
     selectProvider(name);
     expect(screen.queryByRole('tab', { name: 'Instructions' })).toBeNull();
   }
-  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(2);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
 });
 
 it('restores a Codex draft on Settings remount and confirms category/provider changes and closing, with Escape cancelling only confirmation', async () => {

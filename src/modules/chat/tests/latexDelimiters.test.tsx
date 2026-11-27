@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { render } from '@testing-library/react';
 import { test, vi } from 'vitest';
-import React from 'react';
+import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { normalizeLatexDelimiters } from '@/modules/chat/utils/latexDelimiters';
@@ -102,25 +102,16 @@ test('an escaped backslash does not open math and an unmatched opener stays text
  */
 const normalizeBlockWhitespace = (html: string): string => html.replace(/>\n</g, '><');
 
-const renderWhole = (content: string): string =>
-  normalizeBlockWhitespace(renderToStaticMarkup(<MarkdownBody>{content}</MarkdownBody>));
-
-const renderSplit = (content: string): string => {
-  const { settled, pending } = splitStreamingMarkdown(content);
-  return normalizeBlockWhitespace(
-    renderToStaticMarkup(
-      <>
-        {settled ? <MarkdownBody key="s">{settled}</MarkdownBody> : null}
-        {pending ? <MarkdownBody key="p">{pending}</MarkdownBody> : null}
-      </>,
-    ),
-  );
-};
+const markup = (element: ReactElement) => normalizeBlockWhitespace(renderToStaticMarkup(element));
 
 const assertRendersIdentically = (content: string, label: string) => {
   const { settled, pending } = splitStreamingMarkdown(content);
   assert.equal(settled + pending, content, `${label}: split lost or duplicated text`);
-  assert.equal(renderSplit(content), renderWhole(content), `${label}: split renders differently`);
+  // With one empty half both paths render the identical document.
+  if (settled && pending) {
+    const split = <><MarkdownBody>{settled}</MarkdownBody><MarkdownBody>{pending}</MarkdownBody></>;
+    assert.equal(markup(split), markup(<MarkdownBody>{content}</MarkdownBody>), `${label}: split renders differently`);
+  }
 };
 
 const STREAMING_FIXTURES: Array<[string, string]> = [

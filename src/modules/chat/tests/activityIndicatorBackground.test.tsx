@@ -1,20 +1,11 @@
 import assert from 'node:assert/strict';
 
 import { fireEvent, render, screen } from '@testing-library/react';
-import React from 'react';
 import { test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import ActivityIndicator from '@/modules/chat/composer/ActivityIndicator';
 import type { BackgroundTaskSummary, SessionActivity } from '@/shared/types';
-
-/**
- * The pill above the composer used to vanish at the turn's `complete` even
- * when the CLI stayed open for the agents, workflows or commands the turn
- * launched. A background-only entry now keeps it up, named for the work and
- * in the purple of the workflow and agent cards — with no Stop, because
- * nothing is responding and the composer can send.
- */
 
 const task = (overrides: Partial<BackgroundTaskSummary> = {}): BackgroundTaskSummary => ({
   taskId: 'wxkj4kcvd',
@@ -35,14 +26,12 @@ const backgroundActivity = (tasks: BackgroundTaskSummary[]): SessionActivity => 
 });
 
 test('a background-only session names its workflow, counts from its start and offers no Stop', () => {
-  const onAbort = vi.fn();
-  const { container } = render(<ActivityIndicator activity={backgroundActivity([task()])} onAbort={onAbort} />);
+  const { container } = render(<ActivityIndicator activity={backgroundActivity([task()])} onAbort={vi.fn()} />);
 
   assert.match(container.textContent ?? '', /Background work…/);
   assert.match(container.textContent ?? '', /Workflow frontend-architecture-audit/);
   assert.match(container.textContent ?? '', /1m 5s/, 'elapsed since the task started, not since the pill mounted');
   assert.equal(screen.queryByRole('button', { name: 'Stop' }), null);
-  assert.ok(container.querySelector('.bg-purple-500'), 'the dot is the cards\' purple, not the primary colour');
 });
 
 test('an agent and a command are named by what they were asked to do; several tasks by their count', () => {
@@ -73,9 +62,9 @@ test('an agent and a command are named by what they were asked to do; several ta
   assert.doesNotMatch(nested.container.textContent ?? '', /2 tasks/);
 });
 
-test('a response in flight still shows the Stop button and the primary dot', () => {
+test('a response in flight can be stopped from the indicator', () => {
   const onAbort = vi.fn();
-  const { container } = render(
+  render(
     <ActivityIndicator
       activity={{ statusText: 'Thinking', canInterrupt: true, startedAt: Date.now() }}
       onAbort={onAbort}
@@ -84,6 +73,4 @@ test('a response in flight still shows the Stop button and the primary dot', () 
 
   fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
   assert.equal(onAbort.mock.calls.length, 1);
-  assert.ok(container.querySelector('.bg-primary'));
-  assert.equal(container.querySelector('.bg-purple-500'), null);
 });

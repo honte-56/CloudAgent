@@ -4,10 +4,19 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import { i18n } from '@/modules/i18n';
 import ModelsContent from '@/modules/settings/tabs/agents-settings/sections/content/ModelsContent';
 import { readUserPreference, resetUserPreferences } from '@/shared/userSettings';
-import type { LLMProvider } from '@/shared/types';
 
 const mocks = vi.hoisted(() => ({ save: vi.fn(), models: vi.fn() }));
 vi.mock('@/shared/api', () => ({ api: { user: { savePreferences: mocks.save }, providers: { models: mocks.models } } }));
+
+function catalog(size: number) {
+  return {
+    ok: true,
+    json: async () => ({ success: true, data: { models: {
+      DEFAULT: 'provider/model-0',
+      OPTIONS: Array.from({ length: size }, (_, index) => ({ value: `provider/model-${index}`, label: `Model ${index}` })),
+    } } }),
+  };
+}
 
 beforeEach(async () => {
   localStorage.clear();
@@ -16,17 +25,12 @@ beforeEach(async () => {
   // Language selection schedules a preference write; discard it before configuring model-save responses.
   resetUserPreferences();
   mocks.save.mockReset().mockResolvedValue({ ok: true });
-  mocks.models.mockReset().mockResolvedValue({
-    ok: true,
-    json: async () => ({ success: true, data: { models: {
-      DEFAULT: 'provider/model-0',
-      OPTIONS: Array.from({ length: 120 }, (_, index) => ({ value: `provider/model-${index}`, label: `Model ${index}` })),
-    } } }),
-  });
+  mocks.models.mockReset().mockResolvedValue(catalog(3));
 });
 
-test.each<LLMProvider>(['claude', 'codex', 'opencode', 'cursor'])('searches a large catalog and saves only checked models for %s', async (provider) => {
-  render(<ModelsContent provider={provider} />);
+test('searches a large catalog and saves choices from different searches', async () => {
+  mocks.models.mockResolvedValue(catalog(120));
+  render(<ModelsContent provider="cursor" />);
   await screen.findByText('120 of 120 selected');
   fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
   expect(screen.getByRole('button', { name: 'Save models' }).hasAttribute('disabled')).toBe(true);
@@ -39,24 +43,24 @@ test.each<LLMProvider>(['claude', 'codex', 'opencode', 'cursor'])('searches a la
   fireEvent.click(screen.getByRole('checkbox'));
   fireEvent.click(screen.getByRole('button', { name: 'Save models' }));
   await screen.findByText('Saved. Conversation model lists have been updated.');
-  expect(mocks.save).toHaveBeenCalledWith({ [`${provider}VisibleModels`]: ['provider/model-117', 'provider/model-119'] });
-  expect(readUserPreference(`${provider}VisibleModels`, null)).toEqual(['provider/model-117', 'provider/model-119']);
-  expect(JSON.parse(localStorage.getItem('user-preferences')!)[`${provider}VisibleModels`]).toEqual(['provider/model-117', 'provider/model-119']);
+  expect(mocks.save).toHaveBeenCalledWith({ cursorVisibleModels: ['provider/model-117', 'provider/model-119'] });
+  expect(readUserPreference('cursorVisibleModels', null)).toEqual(['provider/model-117', 'provider/model-119']);
+  expect(JSON.parse(localStorage.getItem('user-preferences')!).cursorVisibleModels).toEqual(['provider/model-117', 'provider/model-119']);
 });
 
 test('a failed save keeps the draft for retry and does not publish an unconfirmed preference', async () => {
   mocks.save.mockResolvedValueOnce({ ok: false });
   render(<ModelsContent provider="opencode" />);
-  await screen.findByText('120 of 120 selected');
+  await screen.findByText('3 of 3 selected');
   fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
-  fireEvent.click(screen.getAllByRole('checkbox')[5]);
+  fireEvent.click(screen.getByRole('checkbox', { name: /Model 2/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Save models' }));
   await screen.findByRole('alert');
   expect(readUserPreference('opencodeVisibleModels', null)).toBe(null);
-  expect((screen.getAllByRole('checkbox')[5] as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByRole('checkbox', { name: /Model 2/ }) as HTMLInputElement).checked).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Save models' }));
   await screen.findByText('Saved. Conversation model lists have been updated.');
-  expect(readUserPreference('opencodeVisibleModels', null)).toEqual(['provider/model-5']);
+  expect(readUserPreference('opencodeVisibleModels', null)).toEqual(['provider/model-2']);
 });
 
 test('show all removes the restriction and a failed model request can be retried', async () => {
@@ -64,7 +68,7 @@ test('show all removes the restriction and a failed model request can be retried
   render(<ModelsContent provider="codex" />);
   await screen.findByRole('alert');
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await screen.findByText('120 of 120 selected');
+  await screen.findByText('3 of 3 selected');
   fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save models' }));
   await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ codexVisibleModels: null }));

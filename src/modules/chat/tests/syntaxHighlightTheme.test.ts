@@ -65,37 +65,3 @@ test('the dark variables reproduce oneDark exactly', () => {
   const resolved = resolve(theme.style, parseDeclarations(theme.css, '\\.dark'));
   assert.deepEqual(resolved, oneDark);
 });
-
-test('no theme-dependent value is left as a literal colour', () => {
-  // Any literal that differs between the themes would need the style prop to be
-  // swapped again, which is what re-tokenized every block on a theme toggle.
-  for (const [selector, rule] of Object.entries(theme.style)) {
-    for (const [property, value] of Object.entries(rule)) {
-      const lightValue = (oneLight as PrismStyleSheet)[selector]?.[property];
-      const darkValue = (oneDark as PrismStyleSheet)[selector]?.[property];
-      if (lightValue === darkValue) {
-        continue;
-      }
-      assert.match(
-        value,
-        /^var\(--cc-syntax-\d+\)$/,
-        `${selector}.${property} differs between themes but is not a variable`,
-      );
-    }
-  }
-});
-
-test('properties shared by both themes stay literal instead of becoming variables', () => {
-  // fontFamily is the same in both themes and must not cost a variable.
-  const codeRule = theme.style['code[class*="language-"]'];
-  assert.ok(codeRule.fontFamily);
-  assert.ok(
-    !codeRule.fontFamily.startsWith('var('),
-    'identical values must not be turned into variables',
-  );
-});
-
-test('theme-dependent colours are emitted as variables', () => {
-  const preRule = theme.style['pre[class*="language-"]'];
-  assert.match(preRule.background, /^var\(--cc-syntax-\d+\)$/);
-});

@@ -510,6 +510,6 @@ function SidebarSessionItem({
  *
  * SidebarProjectSessions hands every row but the one being renamed a constant
  * draft, and the session objects come from a per-project cache, so the compare
- * succeeds for the rest. See sidebarRowProps.test.tsx.
+ * succeeds for the rest.
  */
 export default memo(SidebarSessionItem);

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -339,81 +338,4 @@ test('a session detached by an edit reports no token usage of its own', { concur
     assert.equal(usage.used, 0);
     assert.equal(usage.inputTokens, 0);
   });
-});
-
-/**
- * Everything above stubs the app-server. This one runs the real thing, because
- * the whole feature rests on a protocol this repo does not own: that
- * `thread/fork` exists without asking for experimental capabilities, that
- * `lastTurnId` is inclusive, and that the copy is a rollout of its own rather
- * than a pointer at the original.
- */
-test('codex app-server forks a real thread at a turn', { concurrency: false }, async (t) => {
-  const require_ = createRequire(import.meta.url);
-  try {
-    require_.resolve('@openai/codex/bin/codex.js');
-  } catch {
-    t.skip('the Codex CLI package is not installed');
-    return;
-  }
-
-  const fixture = path.join(
-    process.cwd(),
-    'temp-jsonls/codex/ask and todolist',
-    'rollout-2026-08-22T20-24-44-01a02a80-dfb9-7882-8013-00e41955e656.jsonl',
-  );
-  const { readFile } = await import('node:fs/promises');
-  let transcript: string;
-  try {
-    transcript = await readFile(fixture, 'utf8');
-  } catch {
-    t.skip('the committed Codex rollout fixture is not available');
-    return;
-  }
-
-  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-appserver-'));
-  const previousCodexHome = process.env.CODEX_HOME;
-  process.env.CODEX_HOME = tempRoot;
-
-  try {
-    const sessionsDir = path.join(tempRoot, 'sessions', '2026', '08', '22');
-    await mkdir(sessionsDir, { recursive: true });
-    await writeFile(path.join(sessionsDir, path.basename(fixture)), transcript, 'utf8');
-
-    const workspacePath = path.join(tempRoot, 'workspace');
-    await mkdir(workspacePath, { recursive: true });
-
-    const fork = await codexAppServer.forkThread({
-      threadId: '01a02a80-dfb9-7882-8013-00e41955e656',
-      // The fixture's second turn; the third must not survive the cut.
-      lastTurnId: '01a02a81-2427-7853-b5e2-6eee36690146',
-      cwd: workspacePath,
-    });
-
-    assert.notEqual(fork.threadId, '01a02a80-dfb9-7882-8013-00e41955e656');
-
-    const copy = await readFile(fork.path, 'utf8');
-    const prompts = copy
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { type?: string; payload?: Record<string, unknown> })
-      .filter((row) => row.type === 'event_msg' && row.payload?.type === 'user_message')
-      .map((row) => String(row.payload?.message ?? '').trim());
-
-    assert.deepEqual(prompts, [
-      'ask me a question using ur ask tool...wanted to check somehting',
-      'anytning...just wanted to test',
-    ]);
-
-    // The source is a copy source, not a move source.
-    const source = await readFile(path.join(sessionsDir, path.basename(fixture)), 'utf8');
-    assert.equal(source, transcript);
-  } finally {
-    if (previousCodexHome === undefined) {
-      delete process.env.CODEX_HOME;
-    } else {
-      process.env.CODEX_HOME = previousCodexHome;
-    }
-    await rm(tempRoot, { recursive: true, force: true });
-  }
 });

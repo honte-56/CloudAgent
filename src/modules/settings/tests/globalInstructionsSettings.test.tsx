@@ -6,6 +6,7 @@ import { i18n } from '@/modules/i18n';
 import Settings from '@/modules/settings/Settings';
 import { globalInstructionsStore } from '@/modules/settings/hooks/useGlobalInstructions';
 import type { GlobalInstructionsDocument, GlobalInstructionsProvider } from '@/shared/types';
+import type * as UserSettings from '@/shared/userSettings';
 
 // Keep Settings, agent navigation, the editor, leave guard and confirmation dialog real.
 // Unrelated account/preferences services are isolated so no CLI endpoint can be contacted.
@@ -26,7 +27,7 @@ vi.mock('@/modules/settings/hooks/useSettingsController', () => ({
 vi.mock('@/modules/plugins', () => ({ PluginSettingsTab: () => null }));
 vi.mock('@/modules/task-master', () => ({ useTasksSettings: () => ({}) }));
 vi.mock('@/shared/userSettings', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/shared/userSettings')>(),
+  ...await importOriginal<typeof UserSettings>(),
   writeUserPreference: vi.fn(), writeUserPreferences: vi.fn(),
 }));
 vi.mock('@/modules/settings/hooks/useWebPush', () => ({ useWebPush: () => ({}) }));

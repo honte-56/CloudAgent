@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { test, vi } from 'vitest';
 
@@ -74,14 +74,16 @@ test('an agent and a command are named by what they were asked to do; several ta
 });
 
 test('a response in flight still shows the Stop button and the primary dot', () => {
+  const onAbort = vi.fn();
   const { container } = render(
     <ActivityIndicator
       activity={{ statusText: 'Thinking', canInterrupt: true, startedAt: Date.now() }}
-      onAbort={() => {}}
+      onAbort={onAbort}
     />,
   );
 
-  assert.ok(screen.getByRole('button', { name: 'Stop' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  assert.equal(onAbort.mock.calls.length, 1);
   assert.ok(container.querySelector('.bg-primary'));
   assert.equal(container.querySelector('.bg-purple-500'), null);
 });

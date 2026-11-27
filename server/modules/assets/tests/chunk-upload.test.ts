@@ -3,11 +3,18 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after, mock } from 'node:test';
 import express from 'express';
 
 import { assetsRoutes } from '@/modules/assets/index.js';
 import { storeAttachmentChunk } from '@/modules/assets/services/chunk-upload.service.js';
+
+const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudcli-chunk-test-'));
+const homedir = mock.method(os, 'homedir', () => directory);
+after(async () => {
+  homedir.mock.restore();
+  await fs.rm(directory, { recursive: true, force: true });
+});
 
 for (const megabytes of [22, 100]) {
   test(`uploads and assembles a ${megabytes}MB document through bounded HTTP chunks`, async () => {
@@ -51,15 +58,19 @@ for (const megabytes of [22, 100]) {
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-      if (storedPath) await fs.unlink(storedPath);
-      await fs.rm(path.join(os.homedir(), '.cloudcli/assets/.uploads', `1-${uploadId}`), { recursive: true, force: true });
     }
   });
 }
 
 test('chunk geometry and path traversal are rejected before storing data', async () => {
   const input = { userId: 1, uploadId: randomUUID(), index: 0, totalSize: 1, name: 'test', mimeType: '', bytes: Buffer.from('x') };
-  for (const invalid of [{ uploadId: '../../escape' }, { userId: 0 }, { totalSize: 101 * 1024 * 1024 }, { index: -1 }, { totalSize: 8 * 1024 * 1024 }]) {
+  for (const invalid of [
+    { uploadId: '../../escape' },
+    { userId: 0 },
+    { totalSize: 100 * 1024 * 1024 + 1, bytes: Buffer.alloc(8 * 1024 * 1024) },
+    { index: -1 },
+    { totalSize: 8 * 1024 * 1024 },
+  ]) {
     await assert.rejects(storeAttachmentChunk({ ...input, ...invalid }), /Invalid upload chunk/);
   }
 });
@@ -68,16 +79,11 @@ test('upload IDs are scoped to the authenticated user and cannot change file met
   const uploadId = randomUUID();
   const paths: string[] = [];
   const input = { userId: 1, uploadId, index: 0, totalSize: 1, name: 'test.txt', mimeType: 'text/plain', bytes: Buffer.from('x') };
-  try {
-    for (const userId of [1, 2]) {
-      const result = await storeAttachmentChunk({ ...input, userId });
-      assert.ok('attachments' in result);
-      paths.push(result.attachments![0].path);
-    }
-    assert.notEqual(paths[0], paths[1]);
-    await assert.rejects(storeAttachmentChunk({ ...input, name: 'changed.txt' }), /identity changed/);
-  } finally {
-    for (const file of paths) await fs.unlink(file);
-    for (const userId of [1, 2]) await fs.rm(path.join(os.homedir(), '.cloudcli/assets/.uploads', `${userId}-${uploadId}`), { recursive: true, force: true });
+  for (const userId of [1, 2]) {
+    const result = await storeAttachmentChunk({ ...input, userId });
+    assert.ok('attachments' in result);
+    paths.push(result.attachments![0].path);
   }
+  assert.notEqual(paths[0], paths[1]);
+  await assert.rejects(storeAttachmentChunk({ ...input, name: 'changed.txt' }), /identity changed/);
 });

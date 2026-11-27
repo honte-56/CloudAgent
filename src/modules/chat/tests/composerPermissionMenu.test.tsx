@@ -264,3 +264,22 @@ test('the menu ends by saying Tab in the message box switches modes', () => {
 
   assert.equal(getByRole('menu').lastElementChild?.textContent, 'Press Tab in the message box to switch modes');
 });
+
+test('the menu identifies the active mode and sends the selected permission mode', () => {
+  const selectMode = vi.fn();
+  const { getByRole, queryByRole } = render(
+    <ComposerPermissionMenu
+      permissionMode="plan"
+      permissionModes={['plan', 'default']}
+      onSelectPermissionMode={selectMode}
+      providerLabel="Claude"
+    />,
+  );
+
+  fireEvent.click(getByRole('button', { name: /^Plan Mode/ }));
+  assert.match(getByRole('menuitemradio', { checked: true }).textContent ?? '', /Plan Mode/);
+  fireEvent.click(getByRole('menuitemradio', { name: /^Default Mode/ }));
+
+  assert.deepEqual(selectMode.mock.calls, [['default']]);
+  assert.equal(queryByRole('menu'), null);
+});

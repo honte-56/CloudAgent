@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -13,19 +13,11 @@ import {
   providerModelsDb,
   sessionsDb,
 } from '@/modules/database/index.js';
+import { withIsolatedDatabase } from '@/modules/database/tests/fixtures/isolated-database.js';
 import { runMigrations } from '@/modules/database/migrations.js';
 
 test('provider model repository stores custom rows only and maintains session references', async () => {
-  const previousDatabasePath = process.env.DATABASE_PATH;
-  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'provider-model-db-'));
-  const databasePath = path.join(tempDirectory, 'auth.db');
-
-  closeConnection();
-  process.env.DATABASE_PATH = databasePath;
-  await writeFile(databasePath, '');
-  await initializeDatabase();
-
-  try {
+  await withIsolatedDatabase(() => {
     const columns = getConnection().prepare('PRAGMA table_info(provider_models)').all() as Array<{
       name: string;
     }>;
@@ -83,28 +75,11 @@ test('provider model repository stores custom rows only and maintains session re
     // fallback, which has its own default.
     assert.equal(sessionsDb.getSessionById('session-1')?.effort, null);
     assert.equal(providerModelsDb.getCustomProviderModel('codex', custom.recordId), null);
-  } finally {
-    closeConnection();
-    if (previousDatabasePath === undefined) {
-      delete process.env.DATABASE_PATH;
-    } else {
-      process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    await rm(tempDirectory, { recursive: true, force: true });
-  }
+  });
 });
 
 test('migrations create the provider model index on an install that lacks it', async () => {
-  const previousDatabasePath = process.env.DATABASE_PATH;
-  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'provider-model-index-'));
-  const databasePath = path.join(tempDirectory, 'auth.db');
-
-  closeConnection();
-  process.env.DATABASE_PATH = databasePath;
-  await writeFile(databasePath, '');
-  await initializeDatabase();
-
-  try {
+  await withIsolatedDatabase(() => {
     const db = getConnection();
     // Upgraded installs reach runMigrations with provider_models present but no
     // index, so the CREATE INDEX statement is compiled against the real table
@@ -118,28 +93,11 @@ test('migrations create the provider model index on an install that lacks it', a
       .all() as Array<{ name: string }>)
       .map((column) => column.name);
     assert.deepEqual(indexedColumns, ['provider', 'sort_order', 'id']);
-  } finally {
-    closeConnection();
-    if (previousDatabasePath === undefined) {
-      delete process.env.DATABASE_PATH;
-    } else {
-      process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    await rm(tempDirectory, { recursive: true, force: true });
-  }
+  });
 });
 
 test('provider model repository persists declared effort levels', async () => {
-  const previousDatabasePath = process.env.DATABASE_PATH;
-  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'provider-model-effort-'));
-  const databasePath = path.join(tempDirectory, 'auth.db');
-
-  closeConnection();
-  process.env.DATABASE_PATH = databasePath;
-  await writeFile(databasePath, '');
-  await initializeDatabase();
-
-  try {
+  await withIsolatedDatabase(() => {
     const custom = providerModelsDb.createCustomProviderModel('claude', {
       model: 'My Custom Model',
       id: 'my-custom-model',
@@ -175,15 +133,7 @@ test('provider model repository persists declared effort levels', async () => {
       .prepare('SELECT effort_values, effort_default FROM provider_models WHERE id = ?')
       .get(custom.recordId);
     assert.deepEqual(row, { effort_values: null, effort_default: null });
-  } finally {
-    closeConnection();
-    if (previousDatabasePath === undefined) {
-      delete process.env.DATABASE_PATH;
-    } else {
-      process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    await rm(tempDirectory, { recursive: true, force: true });
-  }
+  });
 });
 
 test('migrations add effort columns to an existing provider model table and keep old rows NULL', async () => {

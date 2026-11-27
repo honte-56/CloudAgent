@@ -62,6 +62,12 @@ CloudAgent/
 - `npm run server` — Start only the backend server
 - `npm run client` — Start only the Vite dev server
 
+## Regression tests
+
+Run `npm run test:regression` for the backend, frontend and PWA suites. For a focused run, use `npm test` for the backend, `npm run test:client` for the frontend, or `npm run test:pwa` for service worker caching and offline navigation. Vitest accepts a filename filter, for example `npm run test:client -- composerPermissionMenu`.
+
+The backend suite defaults to an in-memory database. Repository tests that need a database file create one in a temporary directory.
+
 ## Making Changes
 
 ### Bug Fixes

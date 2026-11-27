@@ -1,49 +1,26 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
 
+import { withIsolatedDatabase } from '@/modules/database/tests/fixtures/isolated-database.js';
 import {
-  closeConnection,
   getConnection,
-  initializeDatabase,
   sessionDraftsDb,
   userPreferencesDb,
 } from '@/modules/database/index.js';
 
 const USER_ID = 1;
 
-async function withDatabase(runTest: () => void | Promise<void>): Promise<void> {
-  const previousDatabasePath = process.env.DATABASE_PATH;
-  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'user-prefs-db-'));
-  const databasePath = path.join(tempDirectory, 'auth.db');
-
-  closeConnection();
-  process.env.DATABASE_PATH = databasePath;
-  await writeFile(databasePath, '');
-  await initializeDatabase();
-
-  // Both tables cascade from users(id), so a row has to exist to write against.
-  getConnection()
-    .prepare('INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)')
-    .run(USER_ID, 'tester', 'hash');
-
-  try {
-    await runTest();
-  } finally {
-    closeConnection();
-    if (previousDatabasePath === undefined) {
-      delete process.env.DATABASE_PATH;
-    } else {
-      process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    await rm(tempDirectory, { recursive: true, force: true });
-  }
+function withUserDatabase(runTest: () => void | Promise<void>): Promise<void> {
+  return withIsolatedDatabase(() => {
+    getConnection()
+      .prepare('INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)')
+      .run(USER_ID, 'tester', 'hash');
+    return runTest();
+  });
 }
 
 test('preferences round-trip every JSON shape a setting can take', async () => {
-  await withDatabase(() => {
+  await withUserDatabase(() => {
     userPreferencesDb.savePreferences(USER_ID, {
       theme: 'dark',
       tasksEnabled: false,
@@ -59,7 +36,7 @@ test('preferences round-trip every JSON shape a setting can take', async () => {
 });
 
 test('saving preferences merge-patches instead of replacing the whole set', async () => {
-  await withDatabase(() => {
+  await withUserDatabase(() => {
     userPreferencesDb.savePreferences(USER_ID, { theme: 'dark', userLanguage: 'de' });
     userPreferencesDb.savePreferences(USER_ID, { theme: 'light' });
 
@@ -71,7 +48,7 @@ test('saving preferences merge-patches instead of replacing the whole set', asyn
 });
 
 test('a preference set to undefined is removed', async () => {
-  await withDatabase(() => {
+  await withUserDatabase(() => {
     userPreferencesDb.savePreferences(USER_ID, { theme: 'dark', userLanguage: 'de' });
     userPreferencesDb.savePreferences(USER_ID, { userLanguage: undefined });
 
@@ -80,7 +57,7 @@ test('a preference set to undefined is removed', async () => {
 });
 
 test('one unreadable preference value does not cost the user the others', async () => {
-  await withDatabase(() => {
+  await withUserDatabase(() => {
     userPreferencesDb.savePreferences(USER_ID, { theme: 'dark' });
     getConnection()
       .prepare(
@@ -94,7 +71,7 @@ test('one unreadable preference value does not cost the user the others', async 
 });
 
 test('drafts round-trip text and queued message per scope', async () => {
-  await withDatabase(() => {
+  await withUserDatabase(() => {
     sessionDraftsDb.saveDraft(USER_ID, 'session-a', { text: 'half typed', queuedMessage: null });
     sessionDraftsDb.saveDraft(USER_ID, 'project:p1', {
       text: '',
@@ -112,7 +89,7 @@ test('drafts round-trip text and queued message per scope', async () => {
 });
 
 test('saving an empty draft deletes the row rather than keeping a blank one', async () => {
-  await withDatabase(() => {
+  await withUserDatabase(() => {
     sessionDraftsDb.saveDraft(USER_ID, 'session-a', { text: 'typed', queuedMessage: null });
     sessionDraftsDb.saveDraft(USER_ID, 'session-a', { text: '', queuedMessage: null });
 
@@ -121,7 +98,7 @@ test('saving an empty draft deletes the row rather than keeping a blank one', as
 });
 
 test('deleteDraft removes only the named scope', async () => {
-  await withDatabase(() => {
+  await withUserDatabase(() => {
     sessionDraftsDb.saveDraft(USER_ID, 'session-a', { text: 'a', queuedMessage: null });
     sessionDraftsDb.saveDraft(USER_ID, 'session-b', { text: 'b', queuedMessage: null });
 

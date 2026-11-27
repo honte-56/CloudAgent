@@ -14,6 +14,10 @@ import { promisify } from 'node:util';
 import { startCloneProject } from '@/modules/projects/services/project-clone.service.js';
 import { AppError } from '@/shared/utils.js';
 
+// This test worker supplies its own clone credentials and Git helpers.
+delete process.env.CLOUDCLI_GITHUB_TOKEN;
+delete process.env.GIT_CONFIG_COUNT;
+
 type TestDependencies = Parameters<typeof startCloneProject>[2];
 
 function buildDependencies(overrides: Partial<NonNullable<TestDependencies>> = {}): NonNullable<TestDependencies> {

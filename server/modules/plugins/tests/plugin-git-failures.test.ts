@@ -25,13 +25,15 @@ const fixtureHome = await mkdtemp(path.join(os.tmpdir(), 'plugin-git-home-'));
 const gitConfigPath = path.join(fixtureHome, 'gitconfig');
 await writeFile(gitConfigPath, '');
 const savedEnvironment = Object.fromEntries(
-  ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT', 'GIT_ASKPASS', 'SSH_ASKPASS']
+  ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_COUNT', 'GIT_TERMINAL_PROMPT', 'GIT_ASKPASS', 'SSH_ASKPASS']
     .map((name) => [name, process.env[name]]),
 );
 process.env.HOME = fixtureHome;
 process.env.USERPROFILE = fixtureHome;
 process.env.GIT_CONFIG_GLOBAL = gitConfigPath;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
+// Ignore command-scope helpers inherited from the host as well.
+process.env.GIT_CONFIG_COUNT = '0';
 delete process.env.GIT_TERMINAL_PROMPT;
 delete process.env.GIT_ASKPASS;
 delete process.env.SSH_ASKPASS;

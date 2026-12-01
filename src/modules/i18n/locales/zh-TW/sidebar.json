@@ -55,7 +55,8 @@
     "cancel": "取消",
     "clearSearch": "清除搜尋",
     "openCommandPalette": "開啟指令面板",
-    "attentionRequiredIndicator": "工作階段需要處理"
+    "attentionRequiredIndicator": "工作階段需要處理",
+    "quickChat": "快速對話（獨立臨時目錄）"
   },
   "navigation": {
     "chat": "聊天",
@@ -121,7 +122,8 @@
     "restoreSessionError": "還原工作階段時出錯，請重試。",
     "forkSessionError": "無法分支此工作階段，請再試一次。",
     "deleteSessionsPartialFailure_one": "{{total}} 個工作階段中有 {{count}} 個刪除失敗，請重試。",
-    "deleteSessionsPartialFailure_other": "{{total}} 個工作階段中有 {{count}} 個刪除失敗，請重試。"
+    "deleteSessionsPartialFailure_other": "{{total}} 個工作階段中有 {{count}} 個刪除失敗，請重試。",
+    "quickChatError": "無法開始快速對話，請重試。"
   },
   "version": {
     "updateAvailable": "有可用更新",
@@ -166,5 +168,9 @@
     "archiveSessions_other": "封存 {{count}} 個工作階段",
     "archiveSessionsNotice_one": "封存會將所選工作階段移出使用中清單，但保留其歷史記錄。",
     "archiveSessionsNotice_other": "封存會將所選工作階段移出使用中清單，但保留其歷史記錄。"
+  },
+  "quickChat": {
+    "groupLabel": "臨時",
+    "defaultName": "臨時 · {{time}}"
   }
 }

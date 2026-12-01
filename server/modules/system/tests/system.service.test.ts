@@ -13,6 +13,7 @@ function createDependencies(
     homeDirectory: '/home/cloudcli',
     installMode: 'git',
     environment: { TEST_ENVIRONMENT: 'true' },
+    backendNeedsRestart: () => true,
     runShellCommand: async () => ({ exitCode: 0, output: 'updated', errorOutput: '' }),
     logInfo: () => undefined,
     logError: () => undefined,
@@ -33,13 +34,14 @@ test('git installations update from the application root', async () => {
   const result = await service.updateSystem();
 
   assert.deepEqual(calls, [[
-    'git checkout main && git pull && npm install',
+    'npm run deploy:local -- --pull',
     '/app/cloudcli',
     dependencies.environment,
   ]]);
   assert.deepEqual(result, {
     success: true,
     output: 'git update complete',
+    restartRequired: true,
     message: 'Update completed. Please restart the server to apply changes.',
   });
 });
@@ -93,4 +95,9 @@ test('process startup errors retain their message for the existing API contract'
     success: false,
     error: 'spawn sh failed',
   });
+});
+
+test('publishing only frontend files lets the running backend continue serving', async () => {
+  const service = createSystemUpdateService(createDependencies({ backendNeedsRestart: () => false }));
+  assert.equal((await service.updateSystem()).restartRequired, false);
 });

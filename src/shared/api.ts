@@ -330,6 +330,8 @@ export const api = {
   deleteProject: (projectId: string, hardDelete = false) =>
     del(`/api/projects/${projectId}${query({ force: hardDelete })}`),
   createProject: (projectData: unknown) => post('/api/projects/create-project', projectData),
+  // Quick chat: the server picks a fresh directory under the scratch root.
+  createScratchProject: (customName: string) => post('/api/projects/scratch', { customName }),
   migrateLegacyProjectStars: (projectIds: string[]) =>
     post('/api/projects/migrate-legacy-stars', { projectIds }),
   toggleProjectStar: (projectId: string) =>

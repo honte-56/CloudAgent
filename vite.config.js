@@ -89,13 +89,15 @@ export default defineConfig(({ mode }) => {
   const proxyHost = getConnectableHost(configuredHost)
   // TODO: Remove support for legacy PORT variables in all locations in a future major release, leaving only SERVER_PORT.
   const serverPort = env.SERVER_PORT || env.PORT || 3001
+  let outputDirectory
 
   return {
     plugins: [directPackageImports, translationJson, react(), pwaBuild(), {
       name: 'copy-mermaid-runtime',
+      configResolved(config) { outputDirectory = resolve(config.root, config.build.outDir) },
       closeBundle() {
         cpSync(dirname(createRequire(import.meta.url).resolve('mermaid')),
-          fileURLToPath(new URL('./dist/vendor/mermaid', import.meta.url)), {
+          resolve(outputDirectory, 'vendor/mermaid'), {
             recursive: true,
             filter: (sourcePath) => !sourcePath.endsWith('.map') && !sourcePath.endsWith('.d.ts'),
           })

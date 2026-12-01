@@ -270,6 +270,7 @@
     "npmUpgradeCommand": "npm install -g @honte-56/cloudagent@latest",
     "manualUpgradeHint": "Or click \"Update Now\" to run the update automatically.",
     "updateCompleted": "Update completed successfully!",
+    "refreshPage": "Refresh the page to load the updated interface.",
     "restartServer": "Please restart the server to apply changes.",
     "updateFailed": "Update failed",
     "buttons": {

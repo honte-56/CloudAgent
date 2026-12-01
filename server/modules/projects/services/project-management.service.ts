@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -9,7 +10,13 @@ import type {
   ProjectRepositoryRow,
   WorkspacePathValidationResult,
 } from '@/shared/types.js';
-import { AppError, normalizeProjectPath, validateWorkspacePath } from '@/shared/utils.js';
+import {
+  AppError,
+  SCRATCH_WORKSPACES_ROOT,
+  isScratchProjectPath,
+  normalizeProjectPath,
+  validateWorkspacePath,
+} from '@/shared/utils.js';
 
 type CreateProjectInput = {
   projectPath: string;
@@ -32,6 +39,7 @@ type ProjectApiView = {
   customName: string | null;
   isArchived: boolean;
   isStarred: boolean;
+  isScratch: boolean;
   sessions: [];
   sessionMeta: {
     hasMore: false;
@@ -85,6 +93,7 @@ function mapProjectRowToApiView(projectRow: ProjectRepositoryRow): ProjectApiVie
     customName: projectRow.custom_project_name,
     isArchived: Boolean(projectRow.isArchived),
     isStarred: Boolean(projectRow.isStarred),
+    isScratch: isScratchProjectPath(projectRow.project_path),
     sessions: [],
     sessionMeta: {
       hasMore: false,
@@ -142,6 +151,36 @@ export async function createProject(
     outcome: persistedProject.outcome,
     project: mapProjectRowToApiView(projectRow),
   };
+}
+
+/**
+ * Builds a sortable, collision-resistant directory name such as
+ * `20261129-143205-a3f9` from the server's local time.
+ */
+function buildScratchDirectoryName(now: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const datePart = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  const timePart = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `${datePart}-${timePart}-${randomBytes(2).toString('hex')}`;
+}
+
+/**
+ * Creates a fresh scratch workspace under `SCRATCH_WORKSPACES_ROOT` and
+ * registers it as an ordinary project, so a one-off task gets its own cwd
+ * without going through the project wizard.
+ */
+export async function createScratchProject(
+  customName: string | null,
+  now: Date = new Date(),
+  dependencies: CreateProjectDependencies = defaultDependencies,
+): Promise<CreateProjectServiceResult> {
+  return createProject(
+    {
+      projectPath: path.join(SCRATCH_WORKSPACES_ROOT, buildScratchDirectoryName(now)),
+      customName,
+    },
+    dependencies,
+  );
 }
 
 /**

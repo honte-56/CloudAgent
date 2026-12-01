@@ -9,6 +9,7 @@ type SystemUpdateDependencies = {
   homeDirectory: string;
   installMode: 'git' | 'npm';
   environment: NodeJS.ProcessEnv;
+  backendNeedsRestart(): boolean;
   runShellCommand(
     command: string,
     workingDirectory: string,
@@ -29,7 +30,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     /** Selects and executes the correct update workflow for this installation. */
     async updateSystem() {
       const updateCommand = dependencies.installMode === 'git'
-          ? 'git checkout main && git pull && npm install'
+          ? 'npm run deploy:local -- --pull'
           : 'npm install -g @honte-56/cloudagent@latest';
       const workingDirectory = dependencies.installMode === 'git'
         ? dependencies.appRoot
@@ -47,10 +48,14 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
         );
 
         if (result.exitCode === 0) {
+          const restartRequired = dependencies.installMode === 'npm' || dependencies.backendNeedsRestart();
           return {
             success: true as const,
             output: result.output || 'Update completed successfully',
-            message: 'Update completed. Please restart the server to apply changes.',
+            restartRequired,
+            message: restartRequired
+              ? 'Update completed. Please restart the server to apply changes.'
+              : 'Update completed. Refresh the page to load the current frontend.',
           };
         }
 

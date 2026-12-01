@@ -130,6 +130,38 @@ export function getGitErrorDetails(error: unknown): string {
 export const WORKSPACES_ROOT = process.env.WORKSPACES_ROOT || os.homedir();
 
 /**
+ * Directory that holds one-off "scratch" workspaces created by the quick-chat entry.
+ *
+ * Each scratch workspace is a direct child of this directory and is registered as
+ * an ordinary project, so sessions keep their usual cwd-based ownership. The
+ * directory is created on demand by the Projects module.
+ */
+export const SCRATCH_WORKSPACES_ROOT = path.join(WORKSPACES_ROOT, 'scratch');
+
+let resolvedScratchWorkspacesRoot: string | null = null;
+
+/**
+ * Reports whether a project path is a scratch workspace, i.e. a direct child of
+ * `SCRATCH_WORKSPACES_ROOT`.
+ *
+ * Used by the Projects module (project list, create responses) and the WebSocket
+ * module (`session_upserted` project payload) so the sidebar can group scratch
+ * projects. Stored project paths are realpaths, so the root is resolved once
+ * through symlinks; when it does not exist yet the unresolved path is compared.
+ */
+export function isScratchProjectPath(projectPath: string): boolean {
+  if (!resolvedScratchWorkspacesRoot) {
+    try {
+      resolvedScratchWorkspacesRoot = normalizeProjectPath(fs.realpathSync(SCRATCH_WORKSPACES_ROOT));
+    } catch {
+      return path.dirname(normalizeProjectPath(projectPath)) === normalizeProjectPath(SCRATCH_WORKSPACES_ROOT);
+    }
+  }
+
+  return path.dirname(normalizeProjectPath(projectPath)) === resolvedScratchWorkspacesRoot;
+}
+
+/**
  * System-critical paths that must never be used as workspace roots.
  *
  * The validation helper blocks these values directly and also blocks paths

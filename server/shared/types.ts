@@ -264,6 +264,8 @@ export type SessionUpsertedProject = {
   fullPath: string;
   displayName: string;
   isStarred: boolean;
+  /** True for quick-chat scratch workspaces; the sidebar groups them separately. */
+  isScratch: boolean;
 };
 
 /**

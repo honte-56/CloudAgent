@@ -3,6 +3,7 @@ import ProjectSettingsModal from '@/modules/sidebar/ProjectSettingsModal';
 import { memo, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { api, readApiJson } from '@/shared/api';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
 import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
@@ -183,6 +184,31 @@ function Sidebar({
     void paletteOps.refreshProjects();
   };
 
+  // Disables the quick-chat button while its scratch workspace is being created, so a double click does not make two.
+  const [isStartingQuickChat, setIsStartingQuickChat] = useState(false);
+
+  // Quick chat: create a scratch workspace with its own directory, then open a new session in it.
+  const handleStartQuickChat = useCallback(async () => {
+    if (isStartingQuickChat) {
+      return;
+    }
+    setIsStartingQuickChat(true);
+    try {
+      const now = new Date();
+      const pad = (value: number) => String(value).padStart(2, '0');
+      const time = `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      const response = await api.createScratchProject(t('quickChat.defaultName', { time }));
+      const { project } = await readApiJson<{ project: Project }>(response);
+      onNewSession(project);
+      void paletteOps.refreshProjects();
+    } catch (error) {
+      console.error('Failed to start quick chat:', error);
+      alert(t('messages.quickChatError'));
+    } finally {
+      setIsStartingQuickChat(false);
+    }
+  }, [isStartingQuickChat, onNewSession, paletteOps, t]);
+
   // Stable so memo() on the row components can bail out; an inline arrow here
   // would give every row a new callback on each sidebar render.
   const handleSaveProjectName = useCallback((projectId: string, nextName: string) => {
@@ -349,6 +375,10 @@ function Sidebar({
             }}
             isRefreshing={isRefreshing}
             onCreateProject={() => setShowNewProject(true)}
+            onStartQuickChat={() => {
+              void handleStartQuickChat();
+            }}
+            isStartingQuickChat={isStartingQuickChat}
             onCollapseSidebar={handleCollapseSidebar}
             updateAvailable={updateAvailable}
             restartRequired={restartRequired}

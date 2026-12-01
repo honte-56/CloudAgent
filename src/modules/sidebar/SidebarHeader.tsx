@@ -1,4 +1,4 @@
-import { FolderPlus, RefreshCw, Search, X, PanelLeftClose } from 'lucide-react';
+import { FolderPlus, MessageSquarePlus, RefreshCw, Search, X, PanelLeftClose } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { Input } from '@/shared/ui';
@@ -31,6 +31,8 @@ type SidebarHeaderProps = {
   onRefresh: () => void;
   isRefreshing: boolean;
   onCreateProject: () => void;
+  onStartQuickChat: () => void;
+  isStartingQuickChat: boolean;
   onCollapseSidebar: () => void;
   t: TFunction;
 };
@@ -71,6 +73,8 @@ export default function SidebarHeader({
   onRefresh,
   isRefreshing,
   onCreateProject,
+  onStartQuickChat,
+  isStartingQuickChat,
   onCollapseSidebar,
   t,
 }: SidebarHeaderProps) {
@@ -112,6 +116,16 @@ export default function SidebarHeader({
             aria-label={t('tooltips.createProject')}
           >
             <FolderPlus className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            className={HEADER_ICON_BUTTON}
+            onClick={onStartQuickChat}
+            disabled={isStartingQuickChat}
+            title={t('tooltips.quickChat')}
+            aria-label={t('tooltips.quickChat')}
+          >
+            <MessageSquarePlus className="h-4 w-4" />
           </button>
           {!isMobile && (
             <button

@@ -7,6 +7,7 @@ pnpm-debug.log*
 lerna-debug.log*
 
 # Build outputs
+/.local-build/
 dist/
 dist-server/
 dist-server.next/

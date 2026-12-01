@@ -117,6 +117,8 @@ type SidebarContentProps = {
   onRefresh: () => void;
   isRefreshing: boolean;
   onCreateProject: () => void;
+  onStartQuickChat: () => void;
+  isStartingQuickChat: boolean;
   onCollapseSidebar: () => void;
   updateAvailable: boolean;
   restartRequired: boolean;
@@ -164,6 +166,8 @@ export default function SidebarContent({
   onRefresh,
   isRefreshing,
   onCreateProject,
+  onStartQuickChat,
+  isStartingQuickChat,
   onCollapseSidebar,
   updateAvailable,
   restartRequired,
@@ -205,6 +209,8 @@ export default function SidebarContent({
         onRefresh={onRefresh}
         isRefreshing={isRefreshing}
         onCreateProject={onCreateProject}
+        onStartQuickChat={onStartQuickChat}
+        isStartingQuickChat={isStartingQuickChat}
         onCollapseSidebar={onCollapseSidebar}
         t={t}
       />

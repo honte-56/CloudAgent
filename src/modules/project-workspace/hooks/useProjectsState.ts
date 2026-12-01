@@ -40,6 +40,7 @@ type SessionUpsertedEvent = ServerEvent & {
     fullPath: string;
     displayName: string;
     isStarred: boolean;
+    isScratch?: boolean;
   } | null;
 };
 
@@ -329,6 +330,7 @@ const projectFromRegistration = (project: Project): Project => ({
   fullPath: project.fullPath || project.path || '',
   displayName: project.displayName,
   isStarred: project.isStarred,
+  isScratch: project.isScratch,
   sessions: project.sessions ?? [],
   sessionMeta: project.sessionMeta ?? { hasMore: false, total: countLoadedProjectSessions(project) },
   taskmaster: project.taskmaster,
@@ -629,6 +631,7 @@ export function useProjectsState({
         fullPath: project.fullPath || project.path || '',
         displayName: project.displayName,
         isStarred: Boolean(project.isStarred),
+        isScratch: Boolean(project.isScratch),
       },
       timestamp: now,
     };
@@ -824,6 +827,7 @@ export function useProjectsState({
             fullPath: upsert.project.fullPath,
             displayName: upsert.project.displayName,
             isStarred: upsert.project.isStarred,
+            isScratch: upsert.project.isScratch,
             sessions: [],
             sessionMeta: { hasMore: false, total: 0 },
           } as Project;

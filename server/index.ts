@@ -196,26 +196,7 @@ app.use('/api/agent', agentRoutes);
 
 app.use('/api/voice', authenticateToken, voiceRoutes);
 
-// Serve public files (like api-docs.html)
-// The built worker must take precedence over public/sw.js's development template.
-app.use(createStaticAssetsRouter(APP_ROOT));
-app.use(express.static(path.join(APP_ROOT, 'public')));
-
-// Static files served after API routes
-// Add cache control: HTML files should not be cached, but assets can be cached
-app.use(express.static(path.join(APP_ROOT, 'dist'), {
-    setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.html')) {
-            // Prevent HTML caching to avoid service worker issues after builds
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-            res.setHeader('Pragma', 'no-cache');
-            res.setHeader('Expires', '0');
-        } else if (filePath.match(/\.(js|css|woff2?|ttf|eot|svg|png|jpg|jpeg|gif|ico)$/)) {
-            // Cache static assets for 1 year (they have hashed names)
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-        }
-    }
-}));
+app.use(createStaticAssetsRouter(APP_ROOT, installMode === 'git'));
 
 // API Routes (protected)
 // /api/config endpoint removed - no longer needed
@@ -233,7 +214,7 @@ app.get('*', (req, res) => {
 
     // Only serve index.html for HTML routes, not for static assets
     // Static assets should already be handled by express.static middleware above
-    const indexPath = path.join(APP_ROOT, 'dist', 'index.html');
+    const indexPath = path.join(res.locals.clientDirectory, 'index.html');
 
     // Check if dist/index.html exists (production build available)
     if (fs.existsSync(indexPath)) {
@@ -336,9 +317,8 @@ async function startServer() {
         // Configure Web Push (VAPID keys)
         configureWebPush();
 
-        // Check if running in production mode (dist folder exists)
-        const distIndexPath = path.join(APP_ROOT, 'dist', 'index.html');
-        const isProduction = fs.existsSync(distIndexPath);
+        const isProduction = fs.existsSync(path.join(APP_ROOT, 'dist', 'index.html'))
+            || (installMode === 'git' && fs.existsSync(path.join(APP_ROOT, '.local-build', 'current')));
 
         // Log Claude implementation mode
         console.log(`${terminalTextStyles.info('[INFO]')} Using Claude Agents SDK for Claude integration`);

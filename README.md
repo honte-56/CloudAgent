@@ -73,6 +73,21 @@ npm run server
 
 Open `http://localhost:3001`. For development, run `npm run dev`.
 
+### Running a server from a local checkout
+
+On Node.js 24, run `npm run deploy:local` in the checkout, then start
+`node dist-server/server/index.js` from your service manager. Keep the service's
+existing port, environment and database location. Run `npm run deploy:local`
+again to publish edits already on disk, including uncommitted source. It
+reuses installed dependencies, builds changed components, and switches the
+complete frontend into service after a successful build. Refresh the browser
+to load it. Restart the service when the command reports a backend build.
+The two most recent frontend builds live under `.local-build/`.
+
+To sync the checkout with its configured Git upstream before publishing, use
+`npm run deploy:local -- --pull` on `main`. The in-app Git update button uses
+this command. Local publishing works independently of GitHub Actions artifacts.
+
 After building, use `npm link` to enable the `cloudagent` command; `cloudcli` remains a compatibility alias. The package name is `@honte-56/cloudagent`; this rename does not publish an npm package, so use the source installation above.
 
 Build the desktop app with `npm run desktop:pack`. Published artifacts belong on [GitHub Releases](https://github.com/honte-56/CloudAgent/releases). Docker templates still install upstream CloudCLI images.

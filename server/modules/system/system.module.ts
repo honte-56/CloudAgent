@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
 import spawn from 'cross-spawn';
 import type { Router } from 'express';
@@ -48,11 +50,21 @@ function runShellCommand(
  * installation details it already resolves for health and startup metadata.
  */
 export function createSystemModule(options: SystemModuleOptions): Router {
+  function readServerBuild() {
+    try {
+      return readFileSync(path.join(options.appRoot, 'dist-server', '.source-id'), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return null;
+    }
+  }
+  const runningBuild = readServerBuild();
   const systemUpdateService = createSystemUpdateService({
     ...options,
     homeDirectory: os.homedir(),
     environment: process.env,
     runShellCommand,
+    backendNeedsRestart: () => !runningBuild || runningBuild !== readServerBuild(),
     logInfo: (message, detail) => console.log(message, detail ?? ''),
     logError: (message, detail) => console.error(message, detail ?? ''),
   });

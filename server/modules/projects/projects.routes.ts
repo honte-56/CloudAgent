@@ -2,7 +2,7 @@ import { createProjectGithubCredentialRouter } from '@/modules/projects/project-
 import express from 'express';
 import { createProjectSecret } from '@/modules/projects/services/project-secret.service.js';
 
-import { createProject, updateProjectDisplayName } from '@/modules/projects/services/project-management.service.js';
+import { createProject, createScratchProject, updateProjectDisplayName } from '@/modules/projects/services/project-management.service.js';
 import { createProjectCloneRouter } from '@/modules/projects/project-clone.routes.js';
 import { createPendingCloneRequests } from '@/modules/projects/services/project-clone-request.service.js';
 import { startCloneProject } from '@/modules/projects/services/project-clone.service.js';
@@ -157,6 +157,17 @@ router.post(
           ? 'Archived project path reused successfully'
           : 'Project created successfully',
     });
+  }),
+);
+
+/** Quick-chat entry: creates a scratch workspace project with its own directory. */
+router.post(
+  '/scratch',
+  asyncHandler(async (req, res) => {
+    const requestBody = (req.body ?? {}) as Record<string, unknown>;
+    const customName = typeof requestBody.customName === 'string' ? requestBody.customName : null;
+    const { project } = await createScratchProject(customName);
+    res.json({ success: true, project });
   }),
 );
 

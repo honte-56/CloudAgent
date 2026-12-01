@@ -4,6 +4,7 @@ import { projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { generateDisplayName } from '@/modules/projects/index.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type { SessionUpsertedEvent } from '@/shared/types.js';
+import { isScratchProjectPath } from '@/shared/utils.js';
 
 /**
  * The single producer of the `session_upserted` delta.
@@ -57,6 +58,7 @@ async function buildSessionUpsertedEvent(
         fullPath: project.project_path,
         displayName,
         isStarred: Boolean(project.isStarred),
+        isScratch: isScratchProjectPath(project.project_path),
       }
       : null,
     timestamp: new Date().toISOString(),

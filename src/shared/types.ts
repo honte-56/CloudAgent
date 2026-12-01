@@ -145,6 +145,8 @@ export type Project = {
   fullPath: string;
   path?: string;
   isStarred?: boolean;
+  /** Set by the backend for quick-chat scratch workspaces; the sidebar lists them in their own group. */
+  isScratch?: boolean;
   sessions?: ProjectSession[];
   sessionMeta?: ProjectSessionMeta;
   taskmaster?: ProjectTaskmasterInfo;

@@ -28,7 +28,7 @@ export function VersionUpgradeModal({
     const { t } = useTranslation('common');
     const upgradeCommand = installMode === 'npm'
         ? t('versionUpdate.npmUpgradeCommand')
-        : 'git checkout main && git pull && npm install';
+        : 'npm run deploy:local -- --pull';
     // Prevent duplicate update requests and show their progress.
     const [isUpdating, setIsUpdating] = useState(false);
     // Retain update command output for the progress panel.
@@ -49,7 +49,7 @@ export function VersionUpgradeModal({
             // page instead of JSON — e.g. while a server deployment
             // restarts mid-update — so never parse the body blindly.
             const rawBody = await response.text();
-            let data: { output?: string; error?: string } | null = null;
+            let data: { output?: string; error?: string; restartRequired?: boolean } | null = null;
             try {
                 data = JSON.parse(rawBody);
             } catch {
@@ -66,7 +66,10 @@ export function VersionUpgradeModal({
             if (response.ok) {
                 setUpdateOutput(prev => prev + (data.output || '') + '\n');
                 setUpdateOutput(prev => prev + '\n✅ ' + t('versionUpdate.updateCompleted') + '\n');
-                setUpdateOutput(prev => prev + t('versionUpdate.restartServer') + '\n');
+                const nextStep = data.restartRequired === false
+                    ? t('versionUpdate.refreshPage', { defaultValue: 'Refresh the page to load the updated interface.' })
+                    : t('versionUpdate.restartServer');
+                setUpdateOutput(prev => prev + nextStep + '\n');
             } else {
                 setUpdateError(data.error || t('versionUpdate.updateFailed'));
                 setUpdateOutput(prev => prev + '\n❌ ' + t('versionUpdate.updateFailed') + ': ' + (data.error || t('versionUpdate.unknownError')) + '\n');

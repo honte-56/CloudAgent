@@ -14,7 +14,7 @@ vi.mock('@/shared/api', () => ({ api: {
 } }));
 vi.mock('@/modules/task-master', () => ({ NextTaskBanner: () => null }));
 
-const PROVIDERS: LLMProvider[] = ['claude', 'codex', 'cursor', 'opencode'];
+const PROVIDERS: LLMProvider[] = ['claude', 'codex', 'cursor', 'opencode', 'antigravity'];
 const CATALOG = Object.fromEntries(PROVIDERS.map((provider) => [provider, {
   DEFAULT: `${provider}-primary`,
   OPTIONS: [
@@ -32,7 +32,7 @@ function renderPicker(catalog = CATALOG) {
   return render(<ProviderSelectionEmptyState
     selectedSession={null} currentSessionId={null} provider="claude" setProvider={() => {}}
     textareaRef={{ current: null }}
-    providerModels={{ claude: 'claude-primary', codex: 'codex-primary', cursor: 'cursor-primary', opencode: 'opencode-primary' }}
+    providerModels={{ claude: 'claude-primary', codex: 'codex-primary', cursor: 'cursor-primary', opencode: 'opencode-primary', antigravity: 'antigravity-primary' }}
     setProviderModel={mocks.selectModel} providerModelCatalog={catalog} providerModelActions={ACTIONS}
     providerModelsLoading={false} tasksEnabled={false} isTaskMasterInstalled={null} setInput={() => {}}
   />);
@@ -62,13 +62,14 @@ test('hides logged-out and uninstalled channels while retaining chosen models fo
   }));
   writeUserPreference('opencodeVisibleModels', ['opencode-primary']);
   renderPicker();
-  expect(mocks.auth).toHaveBeenCalledTimes(4);
+  expect(mocks.auth).toHaveBeenCalledTimes(5);
   openPicker();
   await screen.findByText('OpenCode');
   expect(screen.queryByText('Anthropic')).toBeNull();
   expect(screen.queryByText('Cursor')).toBeNull();
   expect(screen.getByText('OpenAI')).toBeTruthy();
-  expect(screen.getAllByRole('option')).toHaveLength(3);
+  expect(screen.getByText('Antigravity')).toBeTruthy();
+  expect(screen.getAllByRole('option')).toHaveLength(5);
   expect(screen.queryByText('opencode secondary')).toBeNull();
 });
 
@@ -80,7 +81,7 @@ test('a failed check hides that channel without blocking available ones', async 
   openPicker();
   await screen.findByText('OpenCode');
   expect(screen.queryByText('Cursor')).toBeNull();
-  expect(screen.getAllByRole('option')).toHaveLength(6);
+  expect(screen.getAllByRole('option')).toHaveLength(8);
 });
 
 test('an authenticated channel with a reported runtime error is hidden', async () => {
@@ -104,7 +105,7 @@ test('pending checks do not expose channels or show an empty-results error', asy
   expect(screen.queryByText('No models found.')).toBeNull();
   await act(async () => resolveCheck(await status({ installed: true, authenticated: true })));
   await screen.findByText('Cursor');
-  expect(screen.getAllByRole('option')).toHaveLength(8);
+  expect(screen.getAllByRole('option')).toHaveLength(10);
 });
 
 test('settings login publishes new availability without waiting for the picker to reopen', async () => {
@@ -120,7 +121,7 @@ test('settings login publishes new availability without waiting for the picker t
   signedIn = true;
   await act(async () => { await auth.result.current.checkProviderAuthStatus('cursor'); });
   expect(screen.getByText('Cursor')).toBeTruthy();
-  expect(mocks.auth).toHaveBeenCalledTimes(5);
+  expect(mocks.auth).toHaveBeenCalledTimes(6);
 });
 
 test('cached menus stay immediately browsable and selectable during slow background refreshes', async () => {
@@ -133,15 +134,15 @@ test('cached menus stay immediately browsable and selectable during slow backgro
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
   // A new conversation reuses the tab's snapshot while the background probe is still pending.
   renderPicker();
-  expect(mocks.auth).toHaveBeenCalledTimes(8);
+  expect(mocks.auth).toHaveBeenCalledTimes(10);
   openPicker();
-  expect(screen.getAllByRole('option')).toHaveLength(8);
+  expect(screen.getAllByRole('option')).toHaveLength(10);
   expect(screen.queryByText('Checking available agents…')).toBeNull();
   fireEvent.keyDown(document, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   openPicker();
-  expect(screen.getAllByRole('option')).toHaveLength(8);
-  expect(mocks.auth).toHaveBeenCalledTimes(8);
+  expect(screen.getAllByRole('option')).toHaveLength(10);
+  expect(mocks.auth).toHaveBeenCalledTimes(10);
   fireEvent.click(screen.getByRole('option', { name: /opencode primary/ }));
   expect(mocks.selectModel).toHaveBeenCalledWith('opencode', 'opencode-primary');
   await act(async () => { finishRefresh(await status({ installed: true, authenticated: true })); });
@@ -152,12 +153,12 @@ test('opening and reopening a warm menu launches no availability requests', asyn
   renderPicker();
   await act(async () => { await refreshProviderAvailability(); });
   openPicker();
-  expect(screen.getAllByRole('option')).toHaveLength(8);
+  expect(screen.getAllByRole('option')).toHaveLength(10);
   fireEvent.keyDown(document, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   openPicker();
-  expect(screen.getAllByRole('option')).toHaveLength(8);
-  expect(mocks.auth).toHaveBeenCalledTimes(4);
+  expect(screen.getAllByRole('option')).toHaveLength(10);
+  expect(mocks.auth).toHaveBeenCalledTimes(5);
 });
 
 test('an empty availability result explains how to configure a channel', async () => {
@@ -176,7 +177,7 @@ test('an unknown version or an older auth response does not hide a working chann
   renderPicker();
   openPicker();
   await screen.findByText('Cursor');
-  expect(screen.getAllByRole('option')).toHaveLength(8);
+  expect(screen.getAllByRole('option')).toHaveLength(10);
 });
 
 test('authenticated channels with no models are omitted from the selection list', async () => {

@@ -22,15 +22,15 @@ test('a failed background refresh keeps the last confirmed choices', async () =>
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
   mocks.auth.mockRejectedValue(new Error('network unavailable'));
   await act(async () => { await refreshProviderAvailability(); });
-  expect(Object.values(result.current)).toEqual([true, true, true, true]);
+  expect(Object.values(result.current)).toEqual([true, true, true, true, true]);
 });
 
 test('a confirmed sign-out immediately removes an available channel from every subscriber', async () => {
   const one = renderHook(() => useProviderAvailability());
   const two = renderHook(() => useProviderAvailability());
   await waitFor(() => expect(one.result.current.cursor).toBe(true));
-  // Both readers share the same four in-flight checks.
-  expect(mocks.auth).toHaveBeenCalledTimes(4);
+  // Both readers share the same five in-flight checks.
+  expect(mocks.auth).toHaveBeenCalledTimes(5);
   mocks.auth.mockResolvedValue(response(false));
   const settings = renderHook(() => useProviderAuthStatus());
   await act(async () => { await settings.result.current.checkProviderAuthStatus('cursor'); });
@@ -61,5 +61,5 @@ test('menus can reuse confirmed availability when browser storage is disabled', 
   first.unmount();
   const second = renderHook(() => useProviderAvailability());
   expect(second.result.current.claude).toBe(true);
-  expect(mocks.auth).toHaveBeenCalledTimes(4);
+  expect(mocks.auth).toHaveBeenCalledTimes(5);
 });

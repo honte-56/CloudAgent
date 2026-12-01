@@ -17,7 +17,7 @@ vi.mock('@/modules/settings/hooks/useSettingsController', () => ({
     const auth = { authenticated: false, loading: false };
     return {
       activeTab, setActiveTab, saveStatus: null,
-      providerAuthStatus: { claude: auth, codex: auth, cursor: auth, opencode: auth },
+      providerAuthStatus: { claude: auth, codex: auth, cursor: auth, opencode: auth, antigravity: auth },
       claudePermissions: { allowedTools: [], disallowedTools: [], skipPermissions: false },
       cursorPermissions: { allowedCommands: [], disallowedCommands: [], skipPermissions: false },
       codexPermissionMode: 'default', showLoginModal: false, loginProvider: '',
@@ -38,7 +38,7 @@ vi.mock('@/modules/settings/tabs/agents-settings/sections/content/AccountContent
 let files: Record<GlobalInstructionsProvider, GlobalInstructionsDocument>;
 const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input);
-  const provider = url.match(/^\/api\/providers\/(claude|codex)\/instructions$/)?.[1] as GlobalInstructionsProvider | undefined;
+  const provider = url.match(/^\/api\/providers\/(claude|codex|antigravity)\/instructions$/)?.[1] as GlobalInstructionsProvider | undefined;
   if (!provider) throw new Error(`Unexpected test request: ${url}`);
   if (init?.method === 'PUT') {
     const body = JSON.parse(String(init.body)) as { content: string; expectedVersion: string | null };
@@ -60,6 +60,7 @@ beforeEach(async () => {
   files = {
     claude: { path: '/temporary/claude/CLAUDE.md', exists: true, content: 'Claude original', version: 'a'.repeat(64) },
     codex: { path: '/temporary/codex/AGENTS.md', exists: true, content: 'Codex original', version: 'a'.repeat(64) },
+    antigravity: { path: '/temporary/gemini/GEMINI.md', exists: true, content: 'Antigravity original', version: 'a'.repeat(64) },
   };
   fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
@@ -81,6 +82,9 @@ it('saves instructions for the selected provider and hides the editor for unsupp
   await screen.findByText('Saved. Applies to new sessions.');
   expect(files.claude.content).toBe('Updated instructions');
   expect(files.codex.content).toBe('Codex original');
+  selectProvider('Antigravity');
+  selectInstructions();
+  expect((await screen.findByRole('textbox', { name: 'Global instructions' }) as HTMLTextAreaElement).value).toBe('Antigravity original');
   for (const name of ['Cursor', 'OpenCode']) {
     selectProvider(name);
     expect(screen.queryByRole('tab', { name: 'Instructions' })).toBeNull();

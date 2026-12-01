@@ -35,7 +35,7 @@ beforeEach(async () => {
   mocks.serverPreferences = {};
 });
 
-test.each<LLMProvider>(['claude', 'codex', 'opencode', 'cursor'])('limits %s choices and moves a hidden new-chat default to a selected model', async (provider) => {
+test.each<LLMProvider>(['claude', 'codex', 'opencode', 'cursor', 'antigravity'])('limits %s choices and moves a hidden new-chat default to a selected model', async (provider) => {
   writeUserPreference('selectedProvider', provider);
   writeUserPreference(`${provider}VisibleModels`, [`${provider}/chosen`]);
   const { result } = renderHook(() => useChatProviderState({ selectedSession: null, selectedProject: null }));
@@ -43,7 +43,7 @@ test.each<LLMProvider>(['claude', 'codex', 'opencode', 'cursor'])('limits %s cho
   expect(result.current.currentProviderModelOptions.map((option) => option.value)).toEqual([`${provider}/chosen`]);
   expect(result.current.currentProviderModel).toBe(`${provider}/chosen`);
   expect(result.current.providerModelCatalog[provider]?.OPTIONS).toHaveLength(2);
-  for (const other of ['claude', 'codex', 'opencode', 'cursor'] as const) {
+  for (const other of ['claude', 'codex', 'opencode', 'cursor', 'antigravity'] as const) {
     if (other !== provider) expect(result.current.providerModels[other]).toBe(`${other}/default`);
   }
 });
@@ -109,7 +109,7 @@ test('the new conversation picker filters its provider groups', async () => {
   render(<ProviderSelectionEmptyState
     selectedSession={null} currentSessionId={null} provider="opencode" setProvider={() => {}}
     textareaRef={{ current: null }}
-    providerModels={{ claude: '', codex: '', cursor: '', opencode: 'opencode/chosen' }}
+    providerModels={{ claude: '', codex: '', cursor: '', opencode: 'opencode/chosen', antigravity: '' }}
     setProviderModel={() => {}}
     providerModelCatalog={{ opencode: openCodeCatalog }}
     providerModelActions={modelActions}

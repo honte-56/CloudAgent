@@ -21,7 +21,12 @@ async function fixture(t: test.TestContext) {
     }
     await rm(directory, { recursive: true, force: true });
   });
-  return { directory, claude: path.join(directory, 'claude', 'CLAUDE.md'), codex: path.join(directory, 'codex', 'AGENTS.md') };
+  return {
+    directory,
+    claude: path.join(directory, 'claude', 'CLAUDE.md'),
+    codex: path.join(directory, 'codex', 'AGENTS.md'),
+    antigravity: path.join(directory, '.gemini', 'GEMINI.md'),
+  };
 }
 
 const rejectsCode = (code: string, statusCode: number) => (error: unknown) =>
@@ -29,7 +34,7 @@ const rejectsCode = (code: string, statusCode: number) => (error: unknown) =>
 
 test('missing files are created privately; raw SHA-256 versions protect existing permissions and content', async (t) => {
   const files = await fixture(t);
-  for (const provider of ['claude', 'codex'] as const) {
+  for (const provider of ['claude', 'codex', 'antigravity'] as const) {
     const missing = await globalInstructionsService.read(provider);
     assert.deepEqual(missing, { path: files[provider], exists: false, content: '', version: null });
     const saved = await globalInstructionsService.save(provider, '你好\n', null);

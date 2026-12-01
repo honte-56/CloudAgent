@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { AntigravitySessionSynchronizer } from '@/modules/providers/list/antigravity/antigravity-session-synchronizer.provider.js';
+import { AntigravitySessionsProvider } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
+import { createProviderTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
+
+const testDirectory = path.dirname(fileURLToPath(import.meta.url));
+
+const patchHomeDir = (nextHomeDir: string) => {
+  const original = os.homedir;
+  (os as any).homedir = () => nextHomeDir;
+  return () => {
+    (os as any).homedir = original;
+  };
+};
+
+async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promise<void> {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'antigravity-provider-db-'));
+  const databasePath = path.join(tempDirectory, 'auth.db');
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  await initializeDatabase();
+
+  try {
+    await runTest();
+  } finally {
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+}
+
+function buildSampleTranscript(workspacePath: string): string {
+  const targetFile = path.join(workspacePath, 'src', 'app.ts');
+  return [
+    JSON.stringify({
+      step_index: 0,
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: '2026-06-01T10:00:00.000Z',
+      content: '<ADDITIONAL_METADATA>ignored metadata</ADDITIONAL_METADATA>\n<USER_REQUEST>\nInspect app.ts\n</USER_REQUEST>',
+    }),
+    JSON.stringify({
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-06-01T10:00:01.000Z',
+      model: 'gemini-4-carbon-high',
+      input_tokens: 120,
+      cache_read_tokens: 80,
+      output_tokens: 35,
+      thinking: 'Check the entry file first.',
+      tool_calls: [
+        { name: 'read_file', args: { Path: targetFile, StartLine: 1, EndLine: 10 } },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: '2026-06-01T10:00:02.000Z',
+      content: 'export const app = true;',
+    }),
+    JSON.stringify({
+      step_index: 3,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-06-01T10:00:03.000Z',
+      model: 'gemini-4-carbon-high',
+      input_tokens: 210,
+      cache_read_tokens: 90,
+      output_tokens: 40,
+      response: 'app.ts exports `app`.',
+    }),
+  ].join('\n');
+}
+
+test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, strips XML envelopes, and paginates', { concurrency: false }, async () => {
+  const tempHome = await mkdtemp(path.join(os.tmpdir(), 'ag-sessions-home-'));
+  const workspacePath = path.join(tempHome, 'repo');
+  const sessionId = 'conv-cli-101';
+  const transcriptPath = path.join(
+    tempHome,
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    sessionId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  await mkdir(path.dirname(transcriptPath), { recursive: true });
+  await mkdir(path.join(workspacePath, 'src'), { recursive: true });
+  await writeFile(path.join(workspacePath, 'src', 'app.ts'), 'export const app = true;', 'utf8');
+  await writeFile(transcriptPath, buildSampleTranscript(workspacePath), 'utf8');
+
+  const restoreHome = patchHomeDir(tempHome);
+  try {
+    await withIsolatedDatabase(async () => {
+      const sessionsProvider = new AntigravitySessionsProvider();
+      const history = await sessionsProvider.fetchHistory(sessionId, { limit: 50, offset: 0 });
+
+      assert.equal(history.total, 5);
+      assert.equal(history.hasMore, false);
+      assert.deepEqual(
+        history.messages.map((msg) => ({
+          kind: msg.kind,
+          role: msg.role,
+          toolName: msg.toolName,
+          toolId: msg.toolId,
+          content: msg.content,
+        })),
+        [
+          { kind: 'text', role: 'user', toolName: undefined, toolId: undefined, content: 'Inspect app.ts' },
+          { kind: 'thinking', role: undefined, toolName: undefined, toolId: undefined, content: 'Check the entry file first.' },
+          { kind: 'tool_use', role: undefined, toolName: 'Read', toolId: `antigravity:${sessionId}:step:1:tool:0`, content: undefined },
+          { kind: 'tool_result', role: undefined, toolName: undefined, toolId: `antigravity:${sessionId}:step:1:tool:0`, content: 'export const app = true;' },
+          { kind: 'text', role: 'assistant', toolName: undefined, toolId: undefined, content: 'app.ts exports `app`.' },
+        ],
+      );
+
+      assert.deepEqual(history.tokenUsage, {
+        used: 375,
+        inputTokens: 300,
+        outputTokens: 75,
+        cacheReadTokens: 90,
+        breakdown: { input: 300, output: 75 },
+      });
+
+      const countOnly = await sessionsProvider.fetchHistory(sessionId, { limit: 0, offset: 0 });
+      assert.equal(countOnly.messages.length, 0);
+      assert.equal(countOnly.total, 5);
+      assert.equal(countOnly.hasMore, true);
+
+      const page = await sessionsProvider.fetchHistory(sessionId, { limit: 2, offset: 1 });
+      assert.equal(page.hasMore, true);
+      assert.deepEqual(page.messages.map((msg) => msg.kind), ['tool_use', 'tool_result']);
+
+      sessionsDb.createSession(sessionId, 'antigravity', workspacePath, 'Test AG', undefined, undefined, transcriptPath);
+      const tokenService = createProviderTokenUsageService();
+      const usage = await tokenService.getSessionTokenUsage(sessionId);
+      assert.equal(usage?.used, 375);
+      assert.equal(usage?.inputTokens, 300);
+      assert.equal(usage?.outputTokens, 75);
+      assert.equal(usage?.cacheReadTokens, 90);
+    });
+  } finally {
+    restoreHome();
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('AntigravitySessionSynchronizer indexes CLI and desktop brain roots and deduplicates sessions', { concurrency: false }, async () => {
+  const tempHome = await realpath(await mkdtemp(path.join(testDirectory, 'ag-sync-fixture-')));
+  const cliWorkspace = path.join(tempHome, 'cli-repo');
+  const desktopWorkspace = path.join(tempHome, 'desktop-repo');
+  await mkdir(path.join(cliWorkspace, 'src'), { recursive: true });
+  await mkdir(path.join(desktopWorkspace, '.git'), { recursive: true });
+  await mkdir(path.join(desktopWorkspace, 'src'), { recursive: true });
+  await writeFile(path.join(cliWorkspace, 'src', 'app.ts'), 'export const cli = 1;', 'utf8');
+  await writeFile(path.join(desktopWorkspace, 'src', 'app.ts'), 'export const desktop = 1;', 'utf8');
+
+  const cliTranscript = path.join(
+    tempHome,
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    'cli-session-1',
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  const duplicateDesktopTranscript = path.join(
+    tempHome,
+    '.gemini',
+    'antigravity',
+    'brain',
+    'cli-session-1',
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  const desktopTranscript = path.join(
+    tempHome,
+    '.gemini',
+    'antigravity',
+    'brain',
+    'desktop-session-2',
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+
+  await mkdir(path.dirname(cliTranscript), { recursive: true });
+  await mkdir(path.dirname(duplicateDesktopTranscript), { recursive: true });
+  await mkdir(path.dirname(desktopTranscript), { recursive: true });
+  await mkdir(path.join(tempHome, '.gemini', 'antigravity-cli'), { recursive: true });
+
+  await writeFile(cliTranscript, buildSampleTranscript(cliWorkspace), 'utf8');
+  await writeFile(duplicateDesktopTranscript, buildSampleTranscript(cliWorkspace), 'utf8');
+  await writeFile(desktopTranscript, buildSampleTranscript(desktopWorkspace), 'utf8');
+  await writeFile(
+    path.join(tempHome, '.gemini', 'antigravity-cli', 'history.jsonl'),
+    `${JSON.stringify({ sessionId: 'cli-session-1', cwd: cliWorkspace, title: 'CLI Task From History' })}\n`,
+    'utf8',
+  );
+
+  const restoreHome = patchHomeDir(tempHome);
+  try {
+    await withIsolatedDatabase(async () => {
+      const synchronizer = new AntigravitySessionSynchronizer();
+      const count = await synchronizer.synchronize();
+      assert.equal(count, 2);
+
+      const cliSession = sessionsDb.getSessionById('cli-session-1');
+      assert.equal(cliSession?.provider, 'antigravity');
+      assert.equal(cliSession?.custom_name, 'CLI Task From History');
+      assert.equal(cliSession?.jsonl_path, cliTranscript);
+
+      const desktopSession = sessionsDb.getSessionById('desktop-session-2');
+      assert.equal(desktopSession?.provider, 'antigravity');
+      assert.equal(desktopSession?.custom_name, 'Inspect app.ts');
+      assert.equal(desktopSession?.jsonl_path, desktopTranscript);
+    });
+  } finally {
+    restoreHome();
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});

@@ -881,7 +881,7 @@ test('terminal resume uses the stored directory rather than a stale browser path
   pty.emitExit();
 });
 
-for (const provider of ['plain-shell', 'claude', 'codex', 'cursor', 'opencode']) {
+for (const provider of ['plain-shell', 'claude', 'codex', 'cursor', 'opencode', 'antigravity']) {
   test(`project authentication reaches the ${provider} terminal without entering its command or frames`, async () => {
     const socket = createFakeSocket();
     const calls: Array<{ args: string | string[]; env?: Record<string, string | undefined> }> = [];

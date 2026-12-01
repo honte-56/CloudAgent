@@ -228,3 +228,33 @@ test('a link in the home directory cannot be used to reach a hidden file', async
 
   assert.equal(await resolveReadOnlyRootPath(link), null);
 });
+
+test('Antigravity brain markdown artifacts are readable while system logs and sensitive files stay private', async () => {
+  const desktopBrain = path.join(fixtureHome, '.gemini', 'antigravity', 'brain', 'conv-123');
+  const cliBrain = path.join(fixtureHome, '.gemini', 'antigravity-cli', 'brain', 'conv-456');
+  const desktopPlan = path.join(desktopBrain, 'plan.md');
+  const cliWalkthrough = path.join(cliBrain, 'walkthrough.md');
+  const transcriptLog = path.join(desktopBrain, '.system_generated', 'logs', 'transcript.jsonl');
+  const globalInstructions = path.join(fixtureHome, '.gemini', 'GEMINI.md');
+  const nestedNote = path.join(desktopBrain, 'sub', 'note.md');
+  const secretArtifact = path.join(desktopBrain, 'api-token.md');
+
+  await mkdir(path.dirname(transcriptLog), { recursive: true });
+  await mkdir(cliBrain, { recursive: true });
+  await mkdir(path.dirname(nestedNote), { recursive: true });
+  await Promise.all([
+    writeFile(desktopPlan, '# Plan', 'utf8'),
+    writeFile(cliWalkthrough, '# Walkthrough', 'utf8'),
+    writeFile(transcriptLog, '{}', 'utf8'),
+    writeFile(globalInstructions, '# Instructions', 'utf8'),
+    writeFile(nestedNote, '# Nested', 'utf8'),
+    writeFile(secretArtifact, '# Secret', 'utf8'),
+  ]);
+
+  assert.equal(await resolveReadOnlyRootPath(desktopPlan), desktopPlan);
+  assert.equal(await resolveReadOnlyRootPath(cliWalkthrough), cliWalkthrough);
+  assert.equal(await resolveReadOnlyRootPath(transcriptLog), null);
+  assert.equal(await resolveReadOnlyRootPath(globalInstructions), null);
+  assert.equal(await resolveReadOnlyRootPath(nestedNote), null);
+  assert.equal(await resolveReadOnlyRootPath(secretArtifact), null);
+});

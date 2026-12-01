@@ -4,17 +4,23 @@ import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
+import type { GlobalInstructionsProvider } from '@/shared/index.js';
 import { AppError } from '@/shared/index.js';
 
 const MAX_CONTENT_BYTES = 1024 * 1024;
 // Serialize version checks and replacement across requests, including symlink aliases.
 const pendingWrites = new Map<string, Promise<void>>();
 
-function instructionsPath(provider: 'claude' | 'codex'): string {
+function instructionsPath(provider: GlobalInstructionsProvider): string {
   if (provider === 'claude') {
     // Match the existing Claude settings resolver: only absolute overrides apply.
     const configured = process.env.CLAUDE_CONFIG_DIR?.trim();
     return path.join(configured && path.isAbsolute(configured) ? configured : path.join(os.homedir(), '.claude'), 'CLAUDE.md');
+  }
+  if (provider === 'antigravity') {
+    const configured = process.env.GEMINI_CLI_HOME?.trim();
+    const geminiBase = configured ? path.resolve(configured) : os.homedir();
+    return path.join(geminiBase, '.gemini', 'GEMINI.md');
   }
   // Match the Codex config reader, including resolution of relative CODEX_HOME.
   return path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'AGENTS.md');
@@ -120,9 +126,9 @@ async function withFileErrors<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Used by providers routes to read and atomically save the two CLI-owned global instruction files. */
+/** Used by providers routes to read and atomically save the CLI-owned global instruction files. */
 export const globalInstructionsService = {
-  async read(provider: 'claude' | 'codex') {
+  async read(provider: GlobalInstructionsProvider) {
     return withFileErrors(async () => {
       const filePath = instructionsPath(provider);
       const target = await resolveTarget(filePath);
@@ -131,7 +137,7 @@ export const globalInstructionsService = {
     });
   },
 
-  async save(provider: 'claude' | 'codex', content: string, expectedVersion: string | null) {
+  async save(provider: GlobalInstructionsProvider, content: string, expectedVersion: string | null) {
     validateContent(content);
     return withFileErrors(async () => {
       const filePath = instructionsPath(provider);

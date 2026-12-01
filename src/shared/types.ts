@@ -16,7 +16,7 @@ export type SessionMessagesRequestOptions = {
 //----------------- LLM PROVIDER MODEL CATALOG ------------
 
 /** Identifies which coding-agent CLI backs a session, project selection or model list. */
-export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode';
+export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode' | 'antigravity';
 
 /** One selectable model in a provider's model menu, including its optional reasoning-effort choices. */
 export type ProviderModelOption = {
@@ -1458,8 +1458,8 @@ export type AgentProvider = LLMProvider;
 export type AgentCategory = 'account' | 'models' | 'permissions' | 'mcp' | 'skills' | 'instructions';
 
 //----------------- GLOBAL AGENT INSTRUCTIONS ------------
-/** The two CLI providers whose global instructions can be edited in Settings. */
-export type GlobalInstructionsProvider = 'claude' | 'codex';
+/** The CLI providers whose global instructions can be edited in Settings. */
+export type GlobalInstructionsProvider = 'claude' | 'codex' | 'antigravity';
 
 /** A server-owned global file snapshot; version hashes its raw bytes and is null when absent. */
 export type GlobalInstructionsDocument = {

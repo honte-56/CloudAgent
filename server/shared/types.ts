@@ -66,7 +66,12 @@ export type AuthenticatedWebSocketRequest = IncomingMessage & {
  * Use this as the source of truth whenever a function or payload needs to identify
  * a specific LLM integration.
  */
-export type LLMProvider = 'claude' | 'codex' | 'cursor' | 'opencode';
+export type LLMProvider = 'claude' | 'codex' | 'cursor' | 'opencode' | 'antigravity';
+
+/**
+ * Providers whose global instruction file can be viewed and edited in Settings.
+ */
+export type GlobalInstructionsProvider = 'claude' | 'codex' | 'antigravity';
 
 /**
  * One selectable model row in a provider model catalog.

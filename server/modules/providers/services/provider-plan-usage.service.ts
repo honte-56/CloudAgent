@@ -364,7 +364,7 @@ export function createProviderPlanUsageService(
       if (provider === 'codex') {
         return getLiveCodexPlanUsage(forceRefresh);
       }
-      if (provider === 'cursor' || provider === 'opencode') {
+      if (provider === 'cursor' || provider === 'opencode' || provider === 'antigravity') {
         return emptyResult(provider, 'unsupported', 'Plan usage is not available for this provider.');
       }
       throw new AppError(`Unsupported provider "${provider}".`, {

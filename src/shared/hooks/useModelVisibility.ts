@@ -20,6 +20,10 @@ export function useModelVisibility() {
   const cursor = useProviderSelection('cursor');
   const codex = useProviderSelection('codex');
   const opencode = useProviderSelection('opencode');
-  const visibleModels = useMemo(() => ({ claude, cursor, codex, opencode }), [claude, cursor, codex, opencode]);
+  const antigravity = useProviderSelection('antigravity');
+  const visibleModels = useMemo(
+    () => ({ claude, cursor, codex, opencode, antigravity }),
+    [claude, cursor, codex, opencode, antigravity],
+  );
   return { visibleModels, saveVisibleModels };
 }

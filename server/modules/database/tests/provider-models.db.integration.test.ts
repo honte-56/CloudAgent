@@ -157,6 +157,14 @@ test('migrations add effort columns to an existing provider model table and keep
     // Running the migrations again is a no-op.
     runMigrations(getConnection());
     assert.equal(providerModelsDb.listCustomProviderModels('codex')[0]?.effort, null);
+
+    // The migration also rebuilds legacy 4-provider CHECK constraints to permit Antigravity.
+    const antigravityModel = providerModelsDb.createCustomProviderModel('antigravity', {
+      model: 'Gemini Pro Custom',
+      id: 'gemini-custom',
+    });
+    assert.equal(antigravityModel.provider, 'antigravity');
+    assert.equal(providerModelsDb.listCustomProviderModels('antigravity')[0]?.modelId, 'gemini-custom');
   } finally {
     closeConnection();
     if (previousDatabasePath === undefined) {

@@ -4,7 +4,7 @@ export { createCompleteMessage, createNormalizedMessage } from './utils.js';
 export type { AuthenticatedWebSocketRequest, ProviderRunFunction } from './types.js';
 export type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter, SessionExecutionOwner, ProviderRunReservation } from './types.js';
 // Providers' task-progress reader and tests share the normalized conversation contract.
-export type { LLMProvider, NormalizedMessage, TaskProgressSnapshot } from './types.js';
+export type { GlobalInstructionsProvider, LLMProvider, NormalizedMessage, TaskProgressSnapshot } from './types.js';
 // GitHub authentication and Projects routes use the shared error/HTTP contract.
 export { AppError, asyncHandler, filterChatAttachments, formatProjectSecretLabel, normalizeProjectPath, validateWorkspacePath } from './utils.js';
 
@@ -50,5 +50,5 @@ export type {
 export type { IProvider, IProviderModels } from './interfaces.js';
 export { isPlaceholderProviderModel, stripAnsiSequences, readObjectRecord, readOptionalString } from './utils.js';
 
-// Providers resolve the same external Codex CLI for execution, metadata and updates.
-export { resolveCodexExecutablePath, probeCliVersion } from './utils.js';
+// Providers resolve the same external Codex and Antigravity CLIs for execution, metadata and updates.
+export { resolveAntigravityExecutablePath, resolveCodexExecutablePath, probeCliVersion } from './utils.js';

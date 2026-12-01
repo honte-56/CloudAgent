@@ -1,4 +1,4 @@
-import { resolveCodexExecutablePath } from '@/shared/index.js';
+import { resolveAntigravityExecutablePath, resolveCodexExecutablePath } from '@/shared/index.js';
 import spawn from 'cross-spawn';
 
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
@@ -70,6 +70,14 @@ const CLI_UPDATERS: Partial<Record<LLMProvider, CliUpdater>> = {
     resolveCommand: () => 'opencode',
     args: ['upgrade'],
     npmPackage: 'opencode-ai',
+  },
+  antigravity: {
+    resolveCommand: () => {
+      try { return resolveAntigravityExecutablePath(); }
+      catch { return 'agy'; }
+    },
+    args: ['update'],
+    npmPackage: null,
   },
 };
 
@@ -187,6 +195,7 @@ function getProviderLabel(provider: LLMProvider): string {
     codex: 'Codex',
     cursor: 'Cursor CLI',
     opencode: 'OpenCode',
+    antigravity: 'Antigravity',
   };
   return labels[provider];
 }

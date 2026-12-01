@@ -706,3 +706,49 @@ test('providerSkillsService rejects managed skill creation for opencode', { conc
     /does not support managed global skills/i,
   );
 });
+
+/**
+ * Antigravity manages global and workspace skills under `~/.gemini/skills` and
+ * `<workspace>/.agents/skills`.
+ */
+test('providerSkillsService manages antigravity user and project skills', { concurrency: false }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-skills-antigravity-'));
+  const workspacePath = path.join(tempRoot, 'workspace');
+  await fs.mkdir(workspacePath, { recursive: true });
+
+  const restoreHomeDir = patchHomeDir(tempRoot);
+  try {
+    const createdUser = await providerSkillsService.addProviderSkills('antigravity', {
+      entries: [
+        {
+          directoryName: 'ag-global-skill',
+          content: '---\nname: ag-global\ndescription: Global Antigravity skill\n---\n\nUser body.\n',
+        },
+      ],
+    });
+    assert.equal(createdUser[0]?.name, 'ag-global');
+    assert.equal(createdUser[0]?.command, '/ag-global');
+    assert.equal(
+      createdUser[0]?.sourcePath.endsWith(path.join('.gemini', 'config', 'skills', 'ag-global-skill', 'SKILL.md')),
+      true,
+    );
+
+    const projectSkillPath = await writeSkill(
+      path.join(workspacePath, '.agents', 'skills'),
+      'ag-project-skill',
+      'ag-project',
+      'Project Antigravity skill',
+    );
+    const listed = await providerSkillsService.listProviderSkills('antigravity', { workspacePath });
+    assert.equal(listed.some((skill) => skill.name === 'ag-global' && skill.scope === 'user'), true);
+    assert.equal(listed.some((skill) => skill.name === 'ag-project' && skill.sourcePath === projectSkillPath), true);
+
+    const removed = await providerSkillsService.removeProviderSkill('antigravity', {
+      directoryName: 'ag-global-skill',
+    });
+    assert.equal(removed.removed, true);
+  } finally {
+    restoreHomeDir();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});

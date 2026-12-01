@@ -326,6 +326,7 @@ const parseProvider = (value: unknown): LLMProvider => {
     || normalized === 'codex'
     || normalized === 'cursor'
     || normalized === 'opencode'
+    || normalized === 'antigravity'
   ) {
     return normalized;
   }
@@ -821,11 +822,11 @@ router.post(
   }),
 );
 
-// The global editor supports only these two providers; request paths never reach the service.
+// The global editor supports only these providers; request paths never reach the service.
 const parseInstructionsProvider = (value: unknown) => {
   const provider = readPathParam(value, 'provider');
-  if (provider !== 'claude' && provider !== 'codex') {
-    throw new AppError('Global instructions support only claude and codex.', { code: 'INVALID_PROVIDER', statusCode: 400 });
+  if (provider !== 'claude' && provider !== 'codex' && provider !== 'antigravity') {
+    throw new AppError('Global instructions support only claude, codex, and antigravity.', { code: 'INVALID_PROVIDER', statusCode: 400 });
   }
   return provider;
 };

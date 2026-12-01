@@ -88,7 +88,7 @@ export default function AgentCategoryContentSection({
         />
       )}
 
-      {selectedCategory === 'instructions' && (selectedAgent === 'claude' || selectedAgent === 'codex') && (
+      {selectedCategory === 'instructions' && (selectedAgent === 'claude' || selectedAgent === 'codex' || selectedAgent === 'antigravity') && (
         <InstructionsContent key={selectedAgent} provider={selectedAgent} />
       )}
 

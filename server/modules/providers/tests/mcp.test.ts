@@ -313,7 +313,7 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
       workspacePath,
     });
 
-    assert.equal(globalResult.length, 4);
+    assert.equal(globalResult.length, 5);
     assert.ok(globalResult.every((entry) => entry.created === true));
 
     const claudeProject = await readJson(path.join(workspacePath, '.mcp.json'));
@@ -327,6 +327,19 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
 
     const cursorProject = await readJson(path.join(workspacePath, '.cursor', 'mcp.json'));
     assert.ok((cursorProject.mcpServers as Record<string, unknown>)['global-http']);
+
+    const antigravityProject = await readJson(path.join(workspacePath, '.agents', 'mcp_config.json'));
+    assert.ok((antigravityProject.mcpServers as Record<string, unknown>)['global-http']);
+
+    await providerMcpService.upsertProviderMcpServer('antigravity', {
+      name: 'ag-user-stdio',
+      scope: 'user',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', 'ag-mcp'],
+    });
+    const antigravityUser = await readJson(path.join(tempRoot, '.gemini', 'config', 'mcp_config.json'));
+    assert.ok((antigravityUser.mcpServers as Record<string, unknown>)['ag-user-stdio']);
 
     await assert.rejects(
       providerMcpService.addMcpServerToAllProviders({

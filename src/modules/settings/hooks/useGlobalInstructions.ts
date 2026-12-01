@@ -26,7 +26,7 @@ const isDirty = (entry: InstructionsEntry) => entry.document !== null
 
 // Provider-owned drafts and their original disk versions outlive responsive component remounts.
 let entries: Record<GlobalInstructionsProvider, InstructionsEntry> = {
-  claude: createEntry(), codex: createEntry(),
+  claude: createEntry(), codex: createEntry(), antigravity: createEntry(),
 };
 // Subscribers observe immutable snapshots, including completions after an editor unmounts.
 const listeners = new Set<() => void>();
@@ -101,10 +101,11 @@ export const globalInstructionsStore = {
   getUnsavedProvider: (): GlobalInstructionsProvider | null => {
     if (isDirty(entries.claude)) return 'claude';
     if (isDirty(entries.codex)) return 'codex';
+    if (isDirty(entries.antigravity)) return 'antigravity';
     return null;
   },
   discardDrafts() {
-    for (const provider of ['claude', 'codex'] as const) {
+    for (const provider of ['claude', 'codex', 'antigravity'] as const) {
       // In-flight saves still settle their disk snapshot; only the local draft is discarded.
       update(provider, { draft: null, submittedContent: null, saveState: entries[provider].saveState === 'saving' ? 'saving' : 'idle' });
     }
@@ -114,6 +115,7 @@ export const globalInstructionsStore = {
 const actions = {
   claude: { setContent: (value: string) => setContent('claude', value), save: () => save('claude'), reload: () => reload('claude'), overwrite: () => save('claude', true) },
   codex: { setContent: (value: string) => setContent('codex', value), save: () => save('codex'), reload: () => reload('codex'), overwrite: () => save('codex', true) },
+  antigravity: { setContent: (value: string) => setContent('antigravity', value), save: () => save('antigravity'), reload: () => reload('antigravity'), overwrite: () => save('antigravity', true) },
 };
 
 /** Used by the nested global instructions editor; drafts and pending operations survive unmounting. */

@@ -12,9 +12,16 @@ import { AppError } from '@/shared/index.js';
 
 test('instructions routes validate input, envelope reads and writes, and report conflicts', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'instructions-routes-'));
-  const previous = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, CODEX_HOME: process.env.CODEX_HOME };
+  const previous = {
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    CODEX_HOME: process.env.CODEX_HOME,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+  };
   process.env.CLAUDE_CONFIG_DIR = path.join(directory, 'claude');
   process.env.CODEX_HOME = path.join(directory, 'codex');
+  process.env.HOME = directory;
+  process.env.USERPROFILE = directory;
   const app = express().use(express.json({ limit: '8mb', strict: false })).use('/api/providers', providerRouter);
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(error instanceof AppError ? error.statusCode : 500).json({ success: false, error: { code: error instanceof AppError ? error.code : 'INTERNAL_ERROR' } });
@@ -24,7 +31,7 @@ test('instructions routes validate input, envelope reads and writes, and report 
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/providers`;
   const save = (provider: string, body: unknown) => fetch(`${base}/${provider}/instructions`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   try {
-    for (const provider of ['claude', 'codex']) {
+    for (const provider of ['claude', 'codex', 'antigravity']) {
       const response = await fetch(`${base}/${provider}/instructions`);
       assert.equal(response.status, 200);
       const missing = await response.json() as { success: boolean; data: { path: string; exists: boolean; version: null; content: string } };

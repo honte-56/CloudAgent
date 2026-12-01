@@ -6,6 +6,10 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import {
+  resolveAntigravityTranscriptPath,
+  summarizeAntigravityTokenUsageFromContent,
+} from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
 import type { AnyRecord } from '@/shared/types.js';
 import { AppError, getOpenCodeDatabasePath } from '@/shared/utils.js';
 
@@ -458,6 +462,30 @@ export function createProviderTokenUsageService(
         }
 
         return readOpenCodeTokenUsage(databasePath, providerSessionId);
+      }
+
+      if (session.provider === 'antigravity') {
+        const indexedFilePath = session.jsonl_path && dependencies.fileExists(session.jsonl_path)
+          ? session.jsonl_path
+          : null;
+        const sessionFilePath = indexedFilePath ?? await resolveAntigravityTranscriptPath(
+          providerSessionId,
+          dependencies.getHomeDirectory(),
+        );
+        if (!sessionFilePath) {
+          throw new AppError(`Antigravity session file for "${sessionId}" was not found.`, {
+            code: 'ANTIGRAVITY_SESSION_FILE_NOT_FOUND',
+            statusCode: 404,
+          });
+        }
+
+        const content = await dependencies.readTextFile(sessionFilePath);
+        return summarizeAntigravityTokenUsageFromContent(content) ?? {
+          used: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          breakdown: { input: 0, output: 0 },
+        };
       }
 
       if (session.provider === 'codex') {

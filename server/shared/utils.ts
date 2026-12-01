@@ -333,6 +333,27 @@ export async function resolveReadOnlyRootPath(
     const details = await stat(broadPath).catch(() => null);
     if (details?.isFile()) return broadPath;
   }
+
+  // Antigravity stores conversation brain artifacts directly under
+  // ~/.gemini/{antigravity,antigravity-cli}/brain/<id>/*.md. Keep nested
+  // `.system_generated` logs, transcripts, and sensitive filenames blocked.
+  if (path.extname(broadPath).toLowerCase() === '.md'
+    && !SENSITIVE_FILE_NAME.test(path.basename(broadPath))) {
+    const parentDirectory = path.dirname(broadPath);
+    const conversationDirName = path.basename(parentDirectory);
+    const brainRoot = path.dirname(parentDirectory);
+    const isBrainRoot =
+      brainRoot === path.join(homeDirectory, '.gemini', 'antigravity', 'brain')
+      || brainRoot === path.join(homeDirectory, '.gemini', 'antigravity-cli', 'brain');
+    if (
+      isBrainRoot
+      && /^[A-Za-z0-9._-]{1,120}$/.test(conversationDirName)
+      && !conversationDirName.startsWith('.')
+    ) {
+      const details = await stat(broadPath).catch(() => null);
+      if (details?.isFile()) return broadPath;
+    }
+  }
   return null;
 }
 
@@ -1577,6 +1598,57 @@ export function resolveCodexExecutablePath(environment: NodeJS.ProcessEnv = proc
   throw new AppError('Codex CLI is not installed or executable. Install Codex separately and add it to PATH, or set CLOUDCLI_CODEX_PATH.', {
     code: 'CODEX_CLI_NOT_INSTALLED', statusCode: 503,
   });
+}
+
+// ---------------------------
+//----------------- EXTERNAL ANTIGRAVITY CLI RESOLUTION ------------
+/**
+ * Used by Providers' Antigravity ACP client, auth/version probe, and updater to
+ * locate the `agy` CLI executable. `CLOUDCLI_ANTIGRAVITY_PATH` and
+ * `OPEN_TERMINAL_ANTIGRAVITY_COMMAND` take precedence; otherwise search `PATH`
+ * plus standard Antigravity install locations, excluding project-local
+ * `node_modules/.bin` directories and CloudAgent's own `node_modules`.
+ */
+export function resolveAntigravityExecutablePath(environment: NodeJS.ProcessEnv = process.env): string {
+  const configured = environment.CLOUDCLI_ANTIGRAVITY_PATH?.trim()
+    || environment.OPEN_TERMINAL_ANTIGRAVITY_COMMAND?.trim();
+  const pathKey = Object.keys(environment).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
+  const extensions = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+  const command = configured || 'agy';
+  const isPath = command.includes('/') || command.includes('\\');
+  const appModules = path.join(findApplicationRoot(getModuleDirectory(import.meta.url)), 'node_modules') + path.sep;
+  const homeDirectory = environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir();
+  const fallbackDirectories = [
+    path.join(homeDirectory, '.antigravity', 'bin'),
+    path.join(homeDirectory, '.local', 'bin'),
+    path.join(homeDirectory, '.gemini', 'antigravity-cli', 'bin'),
+  ];
+  const pathDirectories = (environment[pathKey] ?? '').split(path.delimiter).filter(Boolean);
+  const directories = isPath
+    ? ['']
+    : [...new Set([...pathDirectories, ...fallbackDirectories])];
+
+  for (const directory of directories) {
+    if (!configured && /(?:^|[/\\])node_modules[/\\]\.bin[/\\]?$/.test(directory)) continue;
+    for (const extension of extensions) {
+      const candidate = path.resolve(directory, command + extension);
+      try {
+        fs.accessSync(candidate, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);
+        if (!fs.statSync(candidate).isFile()) continue;
+        if (!configured && fs.realpathSync(candidate).startsWith(appModules)) continue;
+        return candidate;
+      } catch {
+        // Keep checking remaining directories; an explicit path falls through to throw.
+      }
+    }
+  }
+  throw new AppError(
+    'Antigravity CLI (agy) is not installed or executable. Install Antigravity CLI separately and add it to PATH, or set CLOUDCLI_ANTIGRAVITY_PATH.',
+    {
+      code: 'ANTIGRAVITY_CLI_NOT_INSTALLED',
+      statusCode: 503,
+    },
+  );
 }
 
 // ---------------------------

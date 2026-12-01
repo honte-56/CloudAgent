@@ -57,6 +57,15 @@ const agentConfig: Record<AgentProvider, AgentVisualConfig> = {
     subtextClass: 'text-muted-foreground',
     buttonClass: 'bg-primary text-primary-foreground hover:bg-primary/90',
   },
+  antigravity: {
+    name: 'Antigravity',
+    description: 'Google Antigravity CLI assistant',
+    bgClass: 'bg-muted',
+    borderClass: 'border-transparent',
+    textClass: 'text-foreground',
+    subtextClass: 'text-muted-foreground',
+    buttonClass: 'bg-primary text-primary-foreground hover:bg-primary/90',
+  },
 };
 
 type SubscriptionOverrideNoticeProps = {

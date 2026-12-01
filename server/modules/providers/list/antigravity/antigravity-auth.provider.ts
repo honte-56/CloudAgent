@@ -108,10 +108,13 @@ export class AntigravityProviderAuth implements IProviderAuth {
       // Check other credential locations below.
     }
 
-    if (await fileExists(path.join(geminiDir, 'oauth_creds.json'))) {
+    if (
+      await fileExists(path.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'))
+      || await fileExists(path.join(geminiDir, 'oauth_creds.json'))
+    ) {
       return {
         authenticated: true,
-        email: 'Authenticated',
+        email: 'Google OAuth',
         method: 'google_oauth',
       };
     }

@@ -60,7 +60,7 @@ const getProviderCommand = ({
   }
 
   if (provider === 'antigravity') {
-    return 'agy';
+    return 'agy acp --login';
   }
 
   return 'claude --dangerously-skip-permissions /login';

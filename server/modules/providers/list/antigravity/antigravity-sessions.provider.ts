@@ -48,8 +48,11 @@ async function fileExists(targetPath: string): Promise<boolean> {
 }
 
 /**
- * Resolves the Antigravity `transcript.jsonl` path for a provider session id
- * across both CLI and desktop brain roots.
+ * Resolves the Antigravity transcript path for a provider session id across
+ * both CLI and desktop brain roots, preferring `transcript_full.jsonl` over
+ * the compact `transcript.jsonl` (which truncates long messages).
+ *
+ * Used by `AntigravitySessionsProvider` and `provider-token-usage.service.ts`.
  */
 export async function resolveAntigravityTranscriptPath(
   providerSessionId: string,
@@ -57,7 +60,9 @@ export async function resolveAntigravityTranscriptPath(
 ): Promise<string | null> {
   const safeId = sanitizeLeafDirectoryName(providerSessionId, 'antigravity session id');
   const candidates = [
+    path.join(homeDirectory, '.gemini', 'antigravity-cli', 'brain', safeId, '.system_generated', 'logs', 'transcript_full.jsonl'),
     path.join(homeDirectory, '.gemini', 'antigravity-cli', 'brain', safeId, '.system_generated', 'logs', 'transcript.jsonl'),
+    path.join(homeDirectory, '.gemini', 'antigravity', 'brain', safeId, '.system_generated', 'logs', 'transcript_full.jsonl'),
     path.join(homeDirectory, '.gemini', 'antigravity', 'brain', safeId, '.system_generated', 'logs', 'transcript.jsonl'),
   ];
 
@@ -67,6 +72,14 @@ export async function resolveAntigravityTranscriptPath(
     }
   }
   return null;
+}
+
+async function preferFullTranscriptSibling(transcriptPath: string): Promise<string> {
+  if (path.basename(transcriptPath) !== 'transcript.jsonl') {
+    return transcriptPath;
+  }
+  const fullPath = path.join(path.dirname(transcriptPath), 'transcript_full.jsonl');
+  return (await fileExists(fullPath)) ? fullPath : transcriptPath;
 }
 
 /**
@@ -176,7 +189,43 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
       continue;
     }
 
-    if (step.source === 'MODEL') {
+    if (type === 'GENERIC') {
+      if (pendingToolIds.length > 0) {
+        const toolId = pendingToolIds.shift()!;
+        const status = readOptionalString(step.status) ?? '';
+        const resultText = typeof step.content === 'string' ? step.content : '';
+        messages.push(createNormalizedMessage({
+          id: `${toolId}:result`,
+          sessionId,
+          timestamp,
+          provider: PROVIDER,
+          kind: 'tool_result',
+          toolId,
+          content: resultText,
+          isError: status === 'ERROR' || status === 'FAILED',
+        }));
+      }
+      continue;
+    }
+
+    if (type === 'ERROR') {
+      const errorContent = readOptionalString(step.content) ?? 'Antigravity error';
+      messages.push(createNormalizedMessage({
+        id: `antigravity:${sessionId}:step:${stepIndex}:error`,
+        sessionId,
+        timestamp,
+        provider: PROVIDER,
+        kind: 'error',
+        content: errorContent,
+      }));
+      continue;
+    }
+
+    // Antigravity transcripts record both model responses (`PLANNER_RESPONSE`)
+    // and tool results (`GENERIC`) with `source: "MODEL"`. Only planner
+    // responses (or legacy untyped MODEL entries) carry user-facing thinking,
+    // tool calls, and assistant replies.
+    if (type === 'PLANNER_RESPONSE' || (step.source === 'MODEL' && !type)) {
       pendingToolIds.length = 0;
       const model = readOptionalString(step.model);
       const thinking = typeof step.thinking === 'string' ? step.thinking.trim() : '';
@@ -233,35 +282,6 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
       }
       continue;
     }
-
-    if (type === 'GENERIC' && pendingToolIds.length > 0) {
-      const toolId = pendingToolIds.shift()!;
-      const status = readOptionalString(step.status) ?? '';
-      const resultText = typeof step.content === 'string' ? step.content : '';
-      messages.push(createNormalizedMessage({
-        id: `${toolId}:result`,
-        sessionId,
-        timestamp,
-        provider: PROVIDER,
-        kind: 'tool_result',
-        toolId,
-        content: resultText,
-        isError: status === 'ERROR' || status === 'FAILED',
-      }));
-      continue;
-    }
-
-    if (type === 'ERROR') {
-      const errorContent = readOptionalString(step.content) ?? 'Antigravity error';
-      messages.push(createNormalizedMessage({
-        id: `antigravity:${sessionId}:step:${stepIndex}:error`,
-        sessionId,
-        timestamp,
-        provider: PROVIDER,
-        kind: 'error',
-        content: errorContent,
-      }));
-    }
   }
 
   return {
@@ -300,7 +320,12 @@ export class AntigravitySessionsProvider implements IProviderSessions {
       })];
     }
 
-    if (raw.source === 'MODEL') {
+    const rawType = readOptionalString(raw.type) ?? '';
+    if (rawType === 'GENERIC' || rawType === 'SYSTEM_MESSAGE') {
+      return [];
+    }
+
+    if (rawType === 'PLANNER_RESPONSE' || (raw.source === 'MODEL' && !rawType)) {
       const emitted: NormalizedMessage[] = [];
       if (typeof raw.thinking === 'string' && raw.thinking.trim()) {
         emitted.push(createNormalizedMessage({
@@ -342,7 +367,7 @@ export class AntigravitySessionsProvider implements IProviderSessions {
     const sessionRow = sessionsDb.getSessionById(sessionId);
     const providerSessionId = options.providerSessionId ?? sessionRow?.provider_session_id ?? sessionId;
     let transcriptPath = sessionRow?.jsonl_path && await fileExists(sessionRow.jsonl_path)
-      ? sessionRow.jsonl_path
+      ? await preferFullTranscriptSibling(sessionRow.jsonl_path)
       : null;
 
     if (!transcriptPath) {

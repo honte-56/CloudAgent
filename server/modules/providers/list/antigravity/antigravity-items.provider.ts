@@ -72,6 +72,45 @@ function safeParseJsonObject(value: unknown): AnyRecord | null {
 }
 
 /**
+ * Unwraps string arguments serialized as JSON string literals inside
+ * Antigravity `transcript.jsonl` `tool_calls[].args` (e.g. `"\"/path\""`).
+ */
+function readUnwrappedArgString(value: unknown): string | undefined {
+  const raw = readOptionalString(value);
+  if (!raw) {
+    return undefined;
+  }
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'string') {
+        return parsed;
+      }
+    } catch {
+      return raw.slice(1, -1);
+    }
+  }
+  return raw;
+}
+
+function readUnwrappedTextArg(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (typeof parsed === 'string') {
+        return parsed;
+      }
+    } catch {
+      // Preserve literal text when it is not valid JSON.
+    }
+  }
+  return value;
+}
+
+/**
  * Strips Antigravity's synthetic prompt envelopes (`<USER_REQUEST>`,
  * `<ADDITIONAL_METADATA>`, `<USER_SETTINGS_CHANGE>`) so stored transcripts
  * render only the user's actual message.
@@ -204,46 +243,54 @@ export function normalizeAntigravityToolCall(call: {
   const diffBlock = readDiffFromContent(call.content);
 
   if (lowerName === 'read_file' || (kind === 'read' && !lowerName)) {
-    const filePath = readOptionalString(input.Path)
-      ?? readOptionalString(input.file_path)
-      ?? readOptionalString(input.path)
+    const filePath = readUnwrappedArgString(input.Path)
+      ?? readUnwrappedArgString(input.file_path)
+      ?? readUnwrappedArgString(input.path)
       ?? locationPath
       ?? '';
+    const startLine = typeof input.StartLine === 'number'
+      ? input.StartLine
+      : typeof input.StartLine === 'string' && /^\d+$/.test(input.StartLine)
+        ? Number.parseInt(input.StartLine, 10)
+        : undefined;
+    const endLine = typeof input.EndLine === 'number'
+      ? input.EndLine
+      : typeof input.EndLine === 'string' && /^\d+$/.test(input.EndLine)
+        ? Number.parseInt(input.EndLine, 10)
+        : undefined;
     return {
       toolName: 'Read',
       toolInput: {
         file_path: filePath,
-        ...(typeof input.StartLine === 'number' ? { offset: input.StartLine } : {}),
-        ...(typeof input.EndLine === 'number' && typeof input.StartLine === 'number'
-          ? { limit: Math.max(1, input.EndLine - input.StartLine + 1) }
+        ...(startLine !== undefined ? { offset: startLine } : {}),
+        ...(endLine !== undefined && startLine !== undefined
+          ? { limit: Math.max(1, endLine - startLine + 1) }
           : {}),
       },
     };
   }
 
   if (lowerName === 'write_file') {
-    const filePath = readOptionalString(input.Path)
-      ?? readOptionalString(input.file_path)
-      ?? readOptionalString(input.path)
+    const filePath = readUnwrappedArgString(input.Path)
+      ?? readUnwrappedArgString(input.file_path)
+      ?? readUnwrappedArgString(input.path)
       ?? locationPath
       ?? '';
     return {
       toolName: 'Write',
       toolInput: {
         file_path: filePath,
-        content: typeof input.Content === 'string'
-          ? input.Content
-          : typeof input.content === 'string'
-            ? input.content
-            : '',
+        content: readUnwrappedTextArg(input.Content)
+          ?? readUnwrappedTextArg(input.content)
+          ?? '',
       },
     };
   }
 
   if (lowerName === 'edit_file' || kind === 'edit' || diffBlock) {
-    const filePath = readOptionalString(input.Path)
-      ?? readOptionalString(input.file_path)
-      ?? readOptionalString(input.path)
+    const filePath = readUnwrappedArgString(input.Path)
+      ?? readUnwrappedArgString(input.file_path)
+      ?? readUnwrappedArgString(input.path)
       ?? diffBlock?.path
       ?? locationPath
       ?? '';
@@ -251,28 +298,26 @@ export function normalizeAntigravityToolCall(call: {
       toolName: 'Edit',
       toolInput: {
         file_path: filePath,
-        old_string: typeof input.Target === 'string'
-          ? input.Target
-          : typeof input.old_string === 'string'
-            ? input.old_string
-            : diffBlock?.oldText ?? '',
-        new_string: typeof input.Replacement === 'string'
-          ? input.Replacement
-          : typeof input.new_string === 'string'
-            ? input.new_string
-            : diffBlock?.newText ?? '',
+        old_string: readUnwrappedTextArg(input.Target)
+          ?? readUnwrappedTextArg(input.old_string)
+          ?? diffBlock?.oldText
+          ?? '',
+        new_string: readUnwrappedTextArg(input.Replacement)
+          ?? readUnwrappedTextArg(input.new_string)
+          ?? diffBlock?.newText
+          ?? '',
       },
     };
   }
 
   if (lowerName === 'run_command' || kind === 'execute') {
-    const command = readOptionalString(input.CommandLine)
-      ?? readOptionalString(input.command)
-      ?? readOptionalString(input.cmd)
+    const command = readUnwrappedArgString(input.CommandLine)
+      ?? readUnwrappedArgString(input.command)
+      ?? readUnwrappedArgString(input.cmd)
       ?? title
       ?? '';
-    const description = readOptionalString(input.toolSummary)
-      ?? readOptionalString(input.description)
+    const description = readUnwrappedArgString(input.toolSummary)
+      ?? readUnwrappedArgString(input.description)
       ?? (title && title !== command ? title : undefined);
     return {
       toolName: 'Bash',
@@ -287,7 +332,7 @@ export function normalizeAntigravityToolCall(call: {
     return {
       toolName: 'WebSearch',
       toolInput: {
-        query: readOptionalString(input.query) ?? readOptionalString(input.url) ?? title ?? '',
+        query: readUnwrappedArgString(input.query) ?? readUnwrappedArgString(input.url) ?? title ?? '',
       },
     };
   }

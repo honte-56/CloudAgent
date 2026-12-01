@@ -132,7 +132,7 @@ test('streams thoughts, plan TodoWrite, paired tools, and finalized text on a ne
     'Inspect README and summarize',
     {
       cwd: projectDir,
-      model: 'antigravity/gemini-4-carbon-high',
+      model: 'antigravity/gemini-4-carbon',
       permissionMode: 'acceptEdits',
       effort: 'medium',
       environment: { ...process.env, FAKE_AGY_LOG_FILE: logFile, FAKE_AGY_NEW_SESSION_ID: 'ag-new-session-42' },
@@ -180,10 +180,10 @@ test('streams thoughts, plan TodoWrite, paired tools, and finalized text on a ne
   assert.ok(rpcCalls.some((entry) =>
     entry.method === 'session/set_config_option'
     && entry.params.configId === 'model'
-    && entry.params.value === 'gemini-4-carbon-high'));
+    && entry.params.value === 'gemini-4-carbon'));
   assert.ok(rpcCalls.some((entry) =>
     entry.method === 'session/set_config_option'
-    && entry.params.configId === 'effort'
+    && entry.params.configId === 'thought_level'
     && entry.params.value === 'medium'));
 });
 
@@ -318,16 +318,150 @@ test('aborts an active turn with session/cancel and settles pending prompts with
   assert.ok(rpcCalls.some((entry) => entry.method === 'session/cancel'));
 });
 
-test('AntigravityProviderModels discovers ACP models on PATH and falls back to predefined catalog', async () => {
+test('AntigravityProviderModels separates base models from thinking effort and falls back to predefined catalog', async () => {
   const liveModels = new AntigravityProviderModels();
   const catalog = await liveModels.getSupportedModels();
-  assert.equal(catalog.DEFAULT, 'gemini-4-carbon-high');
+  assert.equal(catalog.DEFAULT, 'gemini-4-neon');
   assert.deepEqual(
-    catalog.OPTIONS.map((opt) => opt.value),
-    ['gemini-4-carbon-high', 'gemini-3-flash'],
+    catalog.OPTIONS.map((opt) => ({
+      value: opt.value,
+      label: opt.label,
+      defaultEffort: opt.effort?.default,
+      efforts: opt.effort?.values.map((level) => level.value),
+    })),
+    [
+      {
+        value: 'gemini-4-neon',
+        label: 'Gemini 4 Neon',
+        defaultEffort: 'high',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        value: 'gemini-4-carbon',
+        label: 'Gemini 4 Carbon',
+        defaultEffort: undefined,
+        efforts: ['low', 'medium', 'high'],
+      },
+      {
+        value: 'gemini-pro-orchestrator-neon',
+        label: 'Orchestrator (Neon)',
+        defaultEffort: undefined,
+        efforts: undefined,
+      },
+    ],
   );
+
+  // CLI settings storing a legacy flattened model id normalize to the base model.
+  const settingsDir = path.join(tempRoot, '.gemini', 'antigravity-cli');
+  await mkdir(settingsDir, { recursive: true });
+  await writeFile(path.join(settingsDir, 'settings.json'), JSON.stringify({ model: 'gemini-4-neon-high' }), 'utf8');
+  assert.deepEqual(await liveModels.getCurrentActiveModel(), { model: 'gemini-4-neon' });
 
   const fallbackModels = new AntigravityProviderModels(async () => null);
   const fallbackCatalog = await fallbackModels.getSupportedModels();
   assert.deepEqual(fallbackCatalog, ANTIGRAVITY_PREDEFINED_MODELS);
+});
+
+test('skips thought_level config when the selected model does not support the requested effort', async () => {
+  const logFile = nextLogFile();
+  const { writer } = collectFrames();
+
+  await antigravityRuntime.run(
+    'Run orchestrator',
+    {
+      cwd: projectDir,
+      model: 'gemini-pro-orchestrator-neon',
+      effort: 'high',
+      environment: { ...process.env, FAKE_AGY_LOG_FILE: logFile },
+    },
+    writer,
+    makeContext(),
+  );
+
+  const rpcCalls = await readRpcLog(logFile);
+  assert.ok(rpcCalls.some((entry) =>
+    entry.method === 'session/set_config_option'
+    && entry.params.configId === 'model'
+    && entry.params.value === 'gemini-pro-orchestrator-neon'));
+  assert.equal(
+    rpcCalls.some((entry) => entry.method === 'session/set_config_option' && entry.params.configId === 'thought_level'),
+    false,
+  );
+});
+
+test('steers an active turn live via session/prompt handoff and completes only once', async () => {
+  const logFile = nextLogFile();
+  const { frames, writer } = collectFrames();
+
+  const running = antigravityRuntime.run(
+    '[WAIT_FOR_STEER] initial task',
+    {
+      sessionId: 'app-steer-session',
+      cwd: projectDir,
+      environment: { ...process.env, FAKE_AGY_LOG_FILE: logFile },
+    },
+    writer,
+    makeContext(),
+  );
+
+  for (let i = 0; i < 60 && !antigravityRuntime.canSteer('app-steer-session'); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(antigravityRuntime.canSteer('app-steer-session'), true);
+
+  await antigravityRuntime.steer('app-steer-session', 'change direction now');
+  await running;
+
+  assert.equal(antigravityRuntime.canSteer('app-steer-session'), false);
+  assert.equal(frames.filter((frame) => frame.kind === 'complete').length, 1);
+  assert.ok(frames.some((frame) => frame.kind === 'text' && frame.content === 'Steered:change direction now'));
+
+  const rpcCalls = await readRpcLog(logFile);
+  assert.equal(rpcCalls.filter((entry) => entry.method === 'session/prompt').length, 2);
+});
+
+test('native queue supports multiple entries, cancellation, sendNow steering, and sequential drain', async () => {
+  const logFile = nextLogFile();
+  const { frames, writer } = collectFrames();
+
+  const running = antigravityRuntime.run(
+    '[WAIT_FOR_STEER] first turn',
+    {
+      sessionId: 'app-queue-session',
+      cwd: projectDir,
+      environment: { ...process.env, FAKE_AGY_LOG_FILE: logFile },
+    },
+    writer,
+    makeContext(),
+  );
+
+  for (let i = 0; i < 60 && !antigravityRuntime.canSteer('app-queue-session'); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  const first = await antigravityRuntime.queue.add('app-queue-session', 'cancel me', [], '11111111-1111-4111-8111-111111111111');
+  const duplicate = await antigravityRuntime.queue.add('app-queue-session', 'cancel me', [], '11111111-1111-4111-8111-111111111111');
+  assert.deepEqual(duplicate, first);
+  const second = await antigravityRuntime.queue.add('app-queue-session', 'steer immediately', [], '22222222-2222-4222-8222-222222222222');
+  const third = await antigravityRuntime.queue.add('app-queue-session', '[ECHO_PROMPT] follow-up after steer', [], '33333333-3333-4333-8333-333333333333');
+
+  assert.equal((await antigravityRuntime.queue.list('app-queue-session')).length, 3);
+  assert.equal(await antigravityRuntime.queue.cancel('app-queue-session', first.id), true);
+  assert.deepEqual((await antigravityRuntime.queue.list('app-queue-session')).map((entry) => entry.id), [second.id, third.id]);
+
+  await antigravityRuntime.queue.sendNow('app-queue-session', second.id);
+  await running;
+
+  assert.equal((await antigravityRuntime.queue.list('app-queue-session')).length, 0);
+  const userEchoes = frames.filter((frame) => frame.kind === 'text' && frame.role === 'user');
+  assert.deepEqual(
+    userEchoes.map((frame) => ({ id: frame.id, content: frame.content })),
+    [
+      { id: second.id, content: 'steer immediately' },
+      { id: third.id, content: '[ECHO_PROMPT] follow-up after steer' },
+    ],
+  );
+  assert.ok(frames.some((frame) => frame.kind === 'text' && frame.role === 'assistant' && frame.content === 'Steered:steer immediately'));
+  assert.ok(frames.some((frame) => frame.kind === 'text' && frame.role === 'assistant' && frame.content === 'Echo:[ECHO_PROMPT] follow-up after steer'));
+  assert.equal(frames.filter((frame) => frame.kind === 'complete').length, 1);
 });

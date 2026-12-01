@@ -48,7 +48,7 @@ export type {
   CustomProviderModelRecord,
 } from './types.js';
 export type { IProvider, IProviderModels } from './interfaces.js';
-export { isPlaceholderProviderModel, stripAnsiSequences, readObjectRecord, readOptionalString } from './utils.js';
+export { buildDefaultProviderCurrentActiveModel, isPlaceholderProviderModel, stripAnsiSequences, readObjectRecord, readOptionalString } from './utils.js';
 
 // Providers resolve the same external Codex and Antigravity CLIs for execution, metadata and updates.
 export { resolveAntigravityExecutablePath, resolveCodexExecutablePath, probeCliVersion } from './utils.js';

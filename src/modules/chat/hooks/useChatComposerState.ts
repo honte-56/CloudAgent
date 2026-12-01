@@ -255,7 +255,8 @@ export function useChatComposerState({
   // to currentSessionId for a just-established session that hasn't been
   // handed back to the parent's `selectedSession` prop yet.
   const sessionKey = selectedSession?.id || currentSessionId || null;
-  const { messages: nativeQueuedMessages, busyId: nativeQueueBusyId, enqueue: enqueueNativeMessage, mutate: mutateNativeMessage } = useNativeMessageQueue(sessionKey, provider === 'claude' || provider === 'codex', isLoading);
+  const usesNativeQueue = provider === 'claude' || provider === 'codex' || provider === 'antigravity';
+  const { messages: nativeQueuedMessages, busyId: nativeQueueBusyId, enqueue: enqueueNativeMessage, mutate: mutateNativeMessage } = useNativeMessageQueue(sessionKey, usesNativeQueue, isLoading);
   // The chat scope a draft belongs to: the open session, or the project for a
   // chat that has not been sent yet and so has no session id. Drafts used to be
   // keyed by project alone, so every session in a project shared one draft.
@@ -715,7 +716,7 @@ export function useChatComposerState({
   // Tracks an acknowledged live send separately from the task's running state.
   const [isSteering, setIsSteering] = useState(false);
   const steeringInFlightRef = useRef(false);
-  const canSteer = (provider === 'codex' && isLoading)
+  const canSteer = ((provider === 'codex' || provider === 'antigravity') && isLoading)
     || (provider === 'claude' && (isLoading || Boolean(sessionKey && processingSessions?.get(sessionKey)?.background)));
   const handleSteer = useCallback(async () => {
     const targetSessionId = sessionKey;
@@ -804,7 +805,7 @@ export function useChatComposerState({
           uploadedAttachments,
           options: queuedOptions,
         };
-        const useNativeQueue = provider === 'claude' || provider === 'codex';
+        const useNativeQueue = provider === 'claude' || provider === 'codex' || provider === 'antigravity';
         if (useNativeQueue) {
           try { await enqueueNativeMessage(currentInput, uploadedAttachments); }
           catch (error) {

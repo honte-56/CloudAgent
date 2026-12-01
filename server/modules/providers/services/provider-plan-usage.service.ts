@@ -5,6 +5,10 @@ import path from 'node:path';
 
 import type { AnyRecord } from '@/shared/index.js';
 import { AppError } from '@/shared/index.js';
+import {
+  queryAntigravityPlanUsage,
+  type AntigravityPlanUsagePayload,
+} from '@/modules/providers/services/antigravity-plan-query.service.js';
 import { queryCodexPlanUsage } from '@/modules/providers/services/codex-plan-query.service.js';
 import { queryClaudePlanUsage } from '@/modules/providers/services/claude-plan-query.service.js';
 
@@ -37,6 +41,7 @@ type FileTail = { content: string; isComplete: boolean };
 type ProviderPlanUsageServiceDependencies = {
   getHomeDirectory: () => string;
   now: () => number;
+  queryAntigravityUsage: typeof queryAntigravityPlanUsage;
   queryClaudeUsage: typeof queryClaudePlanUsage;
   queryCodexUsage: typeof queryCodexPlanUsage;
   readTextFileTail: (filePath: string, maxBytes: number) => Promise<FileTail>;
@@ -48,6 +53,8 @@ const CODEX_LOG_TAIL_BYTES = 1024 * 1024;
 const PLAN_USAGE_CACHE_MS = 5 * 60_000;
 /** How many of the newest Codex session files are searched for a rate-limit snapshot. */
 const CODEX_MAX_FILES_SCANNED = 8;
+/** Epoch-zero sentinel Antigravity emits for an untriggered full-quota bucket. */
+const ANTIGRAVITY_EPOCH_SENTINEL_MS = Date.parse('1971-01-01T00:00:00.000Z');
 
 /** Display order for the Claude CLI quota windows. */
 const CLAUDE_WINDOWS: Array<{ key: string; id: string; windowMinutes: number }> = [
@@ -57,9 +64,18 @@ const CLAUDE_WINDOWS: Array<{ key: string; id: string; windowMinutes: number }> 
   { key: 'seven_day_sonnet', id: 'weekly_sonnet', windowMinutes: 10_080 },
 ];
 
+/** Display order for known Antigravity CLI quota buckets. */
+const ANTIGRAVITY_WINDOWS: Array<{ key: string; id: string; windowMinutes: number }> = [
+  { key: 'gemini-5h', id: 'gemini_five_hour', windowMinutes: 300 },
+  { key: 'gemini-weekly', id: 'gemini_weekly', windowMinutes: 10_080 },
+  { key: '3p-5h', id: 'third_party_five_hour', windowMinutes: 300 },
+  { key: '3p-weekly', id: 'third_party_weekly', windowMinutes: 10_080 },
+];
+
 const defaultDependencies: ProviderPlanUsageServiceDependencies = {
   getHomeDirectory: () => os.homedir(),
   now: () => Date.now(),
+  queryAntigravityUsage: queryAntigravityPlanUsage,
   queryClaudeUsage: queryClaudePlanUsage,
   queryCodexUsage: queryCodexPlanUsage,
   readTextFileTail: async (filePath, maxBytes) => {
@@ -221,6 +237,70 @@ export function parseCodexRateLimits(
   };
 }
 
+/**
+ * Used by this service and its tests to map Antigravity CLI `statusLine`
+ * `quota` buckets onto CloudAgent's used-percentage window shape (matching
+ * Codex and Claude Code).
+ */
+export function parseAntigravityQuota(
+  payload: AntigravityPlanUsagePayload,
+  fetchedAt: string | null,
+  nowMs: number,
+): PlanUsageResult {
+  const quota = payload.quota ?? {};
+  const windows: PlanUsageWindow[] = [];
+  const handledKeys = new Set<string>();
+
+  const pushBucket = (key: string, id: string, windowMinutes: number | null) => {
+    const entry = quota[key];
+    if (!entry || typeof entry !== 'object' || entry.disabled === true) {
+      return;
+    }
+    const remaining = readFiniteNumber(entry.remaining_fraction);
+    if (remaining === null) {
+      return;
+    }
+    const rawResetIso = toIsoFromDateLike(entry.reset_time);
+    const resetMs = rawResetIso ? Date.parse(rawResetIso) : NaN;
+    const isSentinelEpoch = Number.isFinite(resetMs) && resetMs <= ANTIGRAVITY_EPOCH_SENTINEL_MS;
+    const isValidReset = Number.isFinite(resetMs) && !isSentinelEpoch && resetMs <= 8.64e15;
+    const expired = isValidReset && resetMs <= nowMs;
+    const usedPercent = expired
+      ? 0
+      : Math.round(clampPercent((1 - remaining) * 100) * 10) / 10;
+
+    windows.push({
+      id,
+      windowMinutes,
+      usedPercent,
+      resetsAt: isValidReset && !expired ? rawResetIso : null,
+    });
+  };
+
+  for (const definition of ANTIGRAVITY_WINDOWS) {
+    handledKeys.add(definition.key);
+    pushBucket(definition.key, definition.id, definition.windowMinutes);
+  }
+
+  for (const key of Object.keys(quota)) {
+    if (handledKeys.has(key)) {
+      continue;
+    }
+    const inferredMinutes = key.endsWith('-5h') ? 300 : key.endsWith('-weekly') ? 10_080 : null;
+    pushBucket(key, key, inferredMinutes);
+  }
+
+  return {
+    provider: 'antigravity',
+    status: windows.length > 0 ? 'ok' : 'unsupported',
+    planName: formatPlanName(payload.plan_tier),
+    windows,
+    credits: null,
+    source: 'cli',
+    fetchedAt,
+  };
+}
+
 /** Used by the provider route singleton and isolated usage tests. */
 export function createProviderPlanUsageService(
   overrides: Partial<ProviderPlanUsageServiceDependencies> = {},
@@ -356,6 +436,38 @@ export function createProviderPlanUsageService(
     return emptyResult('codex', 'unsupported', 'No Codex session has recorded usage limits yet.');
   }
 
+  // Antigravity uses the same five-minute cache and in-flight coalescing so
+  // repeated panel opens never re-spawn the CLI.
+  let antigravityCache: { result: PlanUsageResult; expiresAt: number } | null = null;
+  let antigravityInFlight: Promise<PlanUsageResult> | null = null;
+  async function fetchAntigravityPlanUsage(): Promise<PlanUsageResult> {
+    try {
+      const payload = await dependencies.queryAntigravityUsage();
+      const now = dependencies.now();
+      return parseAntigravityQuota(payload, new Date(now).toISOString(), now);
+    } catch (error) {
+      return emptyResult(
+        'antigravity',
+        error instanceof AppError && error.code === 'ANTIGRAVITY_USAGE_TIMEOUT' ? 'timeout' : 'error',
+      );
+    }
+  }
+  function getAntigravityPlanUsage(forceRefresh: boolean): Promise<PlanUsageResult> {
+    if (!forceRefresh && antigravityCache && dependencies.now() < antigravityCache.expiresAt) {
+      return Promise.resolve(antigravityCache.result);
+    }
+    antigravityCache = null;
+    antigravityInFlight ??= fetchAntigravityPlanUsage()
+      .then((result) => {
+        if (result.status === 'ok') {
+          antigravityCache = { result, expiresAt: dependencies.now() + PLAN_USAGE_CACHE_MS };
+        }
+        return result;
+      })
+      .finally(() => { antigravityInFlight = null; });
+    return antigravityInFlight;
+  }
+
   return {
     async getPlanUsage(provider: string, { forceRefresh = false } = {}): Promise<PlanUsageResult> {
       if (provider === 'claude') {
@@ -364,7 +476,10 @@ export function createProviderPlanUsageService(
       if (provider === 'codex') {
         return getLiveCodexPlanUsage(forceRefresh);
       }
-      if (provider === 'cursor' || provider === 'opencode' || provider === 'antigravity') {
+      if (provider === 'antigravity') {
+        return getAntigravityPlanUsage(forceRefresh);
+      }
+      if (provider === 'cursor' || provider === 'opencode') {
         return emptyResult(provider, 'unsupported', 'Plan usage is not available for this provider.');
       }
       throw new AppError(`Unsupported provider "${provider}".`, {

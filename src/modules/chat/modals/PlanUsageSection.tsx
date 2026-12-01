@@ -32,7 +32,7 @@ type PlanUsageSnapshot = {
 // decides whether opening may use its five-minute cache or needs a fresh query.
 const lastSuccessfulUsage = new Map<string, PlanUsageSnapshot>();
 
-const PROVIDERS_WITH_PLAN_USAGE = new Set(['claude', 'codex']);
+const PROVIDERS_WITH_PLAN_USAGE = new Set(['claude', 'codex', 'antigravity']);
 
 type PlanUsageSectionProps = {
   provider: string | undefined;
@@ -42,7 +42,16 @@ const RESET_TIME_FORMAT = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
-const KNOWN_WINDOW_IDS = new Set(['five_hour', 'weekly', 'weekly_opus', 'weekly_sonnet']);
+const KNOWN_WINDOW_IDS = new Set([
+  'five_hour',
+  'weekly',
+  'weekly_opus',
+  'weekly_sonnet',
+  'gemini_five_hour',
+  'gemini_weekly',
+  'third_party_five_hour',
+  'third_party_weekly',
+]);
 
 const barToneClass = (percent: number) => {
   if (percent >= 90) {
@@ -242,7 +251,14 @@ export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
           {data.fetchedAt && (
             <p className="text-[11px] text-muted-foreground/80">
               {data.source === 'cli'
-                ? t(provider === 'codex' ? 'planUsage.updatedFromCodexCli' : 'planUsage.updatedFromCli', { duration: fetchedAgeText })
+                ? t(
+                  provider === 'codex'
+                    ? 'planUsage.updatedFromCodexCli'
+                    : provider === 'antigravity'
+                      ? 'planUsage.updatedFromAntigravityCli'
+                      : 'planUsage.updatedFromCli',
+                  { duration: fetchedAgeText },
+                )
                 : data.source === 'session-log'
                 ? t('planUsage.updatedFromSession', { duration: fetchedAgeText })
                 : t('planUsage.updatedLive')}

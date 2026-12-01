@@ -155,3 +155,26 @@ it('refreshes the actual result age using the server clock even when the device 
     assert.ok(screen.getByText('planUsage.updatedFromCodexCli:{"duration":"planUsage.justNow"}'));
   } finally { deviceClock.mockRestore(); }
 });
+
+it('renders Antigravity quota windows with used percentages and Antigravity source label', async () => {
+  planUsage.mockResolvedValue(respond({
+    provider: 'antigravity',
+    status: 'ok',
+    planName: 'Google AI Ultra',
+    windows: [
+      { id: 'gemini_five_hour', windowMinutes: 300, usedPercent: 10.3, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+      { id: 'third_party_weekly', windowMinutes: 10080, usedPercent: 15.6, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+    ],
+    credits: null,
+    source: 'cli',
+    fetchedAt: new Date().toISOString(),
+  }));
+
+  render(<PlanUsageSection provider="antigravity" />);
+
+  await waitFor(() => assert.equal(screen.getAllByRole('progressbar').length, 2));
+  assert.equal(planUsage.mock.calls[0][0], 'antigravity');
+  assert.ok(screen.getByText('planUsage.windows.gemini_five_hour'));
+  assert.ok(screen.getByText('planUsage.windows.third_party_weekly'));
+  assert.ok(screen.getByText(/planUsage\.updatedFromAntigravityCli/));
+});

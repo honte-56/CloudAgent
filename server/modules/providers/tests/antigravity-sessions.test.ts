@@ -58,17 +58,18 @@ function buildSampleTranscript(workspacePath: string): string {
       type: 'PLANNER_RESPONSE',
       status: 'DONE',
       created_at: '2026-06-01T10:00:01.000Z',
-      model: 'gemini-4-carbon-high',
+      model: 'gemini-4-neon',
       input_tokens: 120,
       cache_read_tokens: 80,
       output_tokens: 35,
       thinking: 'Check the entry file first.',
       tool_calls: [
-        { name: 'read_file', args: { Path: targetFile, StartLine: 1, EndLine: 10 } },
+        { name: 'read_file', args: { Path: JSON.stringify(targetFile), StartLine: 1, EndLine: 10 } },
       ],
     }),
     JSON.stringify({
       step_index: 2,
+      source: 'MODEL',
       type: 'GENERIC',
       status: 'DONE',
       created_at: '2026-06-01T10:00:02.000Z',
@@ -77,10 +78,26 @@ function buildSampleTranscript(workspacePath: string): string {
     JSON.stringify({
       step_index: 3,
       source: 'MODEL',
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: '2026-06-01T10:00:02.500Z',
+      content: 'Created At: 2026-06-01T10:00:02Z\nOrphan internal output that must stay hidden',
+    }),
+    JSON.stringify({
+      step_index: 4,
+      source: 'SYSTEM',
+      type: 'SYSTEM_MESSAGE',
+      status: 'DONE',
+      created_at: '2026-06-01T10:00:02.800Z',
+      content: '[Notice] Internal system notice',
+    }),
+    JSON.stringify({
+      step_index: 5,
+      source: 'MODEL',
       type: 'PLANNER_RESPONSE',
       status: 'DONE',
       created_at: '2026-06-01T10:00:03.000Z',
-      model: 'gemini-4-carbon-high',
+      model: 'gemini-4-neon',
       input_tokens: 210,
       cache_read_tokens: 90,
       output_tokens: 40,
@@ -131,6 +148,15 @@ test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, str
           { kind: 'tool_result', role: undefined, toolName: undefined, toolId: `antigravity:${sessionId}:step:1:tool:0`, content: 'export const app = true;' },
           { kind: 'text', role: 'assistant', toolName: undefined, toolId: undefined, content: 'app.ts exports `app`.' },
         ],
+      );
+      assert.deepEqual(history.messages[2]?.toolInput, {
+        file_path: path.join(workspacePath, 'src', 'app.ts'),
+        offset: 1,
+        limit: 10,
+      });
+      assert.deepEqual(
+        sessionsProvider.normalizeMessage({ source: 'MODEL', type: 'GENERIC', content: 'Created At: hidden' }, sessionId),
+        [],
       );
 
       assert.deepEqual(history.tokenUsage, {
@@ -230,6 +256,37 @@ test('AntigravitySessionSynchronizer indexes CLI and desktop brain roots and ded
       assert.equal(cliSession?.provider, 'antigravity');
       assert.equal(cliSession?.custom_name, 'CLI Task From History');
       assert.equal(cliSession?.jsonl_path, cliTranscript);
+
+      // When a sibling transcript_full.jsonl exists, fetchHistory prefers it
+      // over the compact transcript.jsonl so long assistant replies are never
+      // truncated with `<truncated N bytes>`.
+      const cliFullTranscript = path.join(path.dirname(cliTranscript), 'transcript_full.jsonl');
+      const fullReply = 'FULL_UNTRUNCATED_REPLY_'.repeat(300);
+      await writeFile(
+        cliFullTranscript,
+        [
+          JSON.stringify({
+            step_index: 0,
+            source: 'USER_EXPLICIT',
+            type: 'USER_INPUT',
+            status: 'DONE',
+            created_at: '2026-06-01T10:00:00.000Z',
+            content: '<USER_REQUEST>\nShow full reply\n</USER_REQUEST>',
+          }),
+          JSON.stringify({
+            step_index: 1,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            created_at: '2026-06-01T10:00:01.000Z',
+            content: fullReply,
+          }),
+        ].join('\n'),
+        'utf8',
+      );
+      const sessionsProvider = new AntigravitySessionsProvider();
+      const fullHistory = await sessionsProvider.fetchHistory('cli-session-1');
+      assert.equal(fullHistory.messages.find((msg) => msg.role === 'assistant')?.content, fullReply);
 
       const desktopSession = sessionsDb.getSessionById('desktop-session-2');
       assert.equal(desktopSession?.provider, 'antigravity');

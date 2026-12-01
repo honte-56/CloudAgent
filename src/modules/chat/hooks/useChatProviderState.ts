@@ -24,7 +24,7 @@ const FALLBACK_PROVIDER_EFFORT_VALUES: Partial<Record<LLMProvider, readonly stri
   // valid Max/Ultra selection from being reset during catalog hydration.
   codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   opencode: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-  antigravity: ['low', 'medium', 'high'],
+  antigravity: ['low', 'medium', 'high', 'xhigh'],
 };
 
 const toProviderEffortOptions = (
@@ -37,7 +37,7 @@ const FALLBACK_DEFAULT_MODEL: Record<LLMProvider, string> = {
   // Omit an explicit model until the CLI supplies its default.
   codex: '',
   opencode: 'anthropic/claude-sonnet-4-5',
-  antigravity: 'gemini-4-carbon-high',
+  antigravity: 'gemini-4-neon',
 };
 
 const PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'antigravity'];

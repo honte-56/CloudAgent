@@ -343,6 +343,10 @@
       "weekly": "每周额度",
       "weekly_opus": "每周额度(Opus)",
       "weekly_sonnet": "每周额度(Sonnet)",
+      "gemini_five_hour": "Gemini 5 小时额度",
+      "gemini_weekly": "Gemini 每周额度",
+      "third_party_five_hour": "第三方模型 5 小时额度",
+      "third_party_weekly": "第三方模型每周额度",
       "generic": "{{hours}} 小时额度",
       "unknown": "用量额度"
     },
@@ -356,6 +360,7 @@
     "credits": "积分余额:{{balance}}",
     "creditsUnlimited": "积分:不限量",
     "updatedFromCodexCli": "通过 Codex 查询，{{duration}}",
+    "updatedFromAntigravityCli": "通过 Antigravity 查询，{{duration}}",
     "cachedFallback": "实时查询失败，当前显示最近会话记录的旧数据。可再次刷新。",
     "updatedFromCli": "通过 Claude Code 查询，{{duration}}",
     "justNow": "刚刚",

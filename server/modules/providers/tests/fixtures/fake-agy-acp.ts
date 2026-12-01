@@ -46,6 +46,64 @@ const pendingClientResponses = new Map<number, {
   reject: (error: Error) => void;
 }>();
 const activePromptCancels = new Map<string, () => void>();
+const activeSteerWaiters = new Map<string, (steeredText: string) => void>();
+const sessionModels = new Map<string, string>();
+const sessionEfforts = new Map<string, string>();
+
+const MODEL_EFFORTS: Record<string, { defaultEffort?: string; options: Array<{ value: string; name: string }> }> = {
+  'gemini-4-neon': {
+    defaultEffort: 'high',
+    options: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Extra' },
+    ],
+  },
+  'gemini-4-carbon': {
+    defaultEffort: 'high',
+    options: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+    ],
+  },
+  'gemini-pro-orchestrator-neon': {
+    options: [],
+  },
+};
+
+function normalizeFixtureModel(rawModel: string): string {
+  const stripped = rawModel.replace(/-(low|medium|high|xhigh)$/i, '');
+  return MODEL_EFFORTS[stripped] ? stripped : rawModel;
+}
+
+function buildConfigOptions(modelId: string, effort?: string): JsonRecord[] {
+  const effortSpec = MODEL_EFFORTS[modelId];
+  const options: JsonRecord[] = [
+    {
+      id: 'model',
+      category: 'model',
+      currentValue: modelId,
+      options: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      ],
+    },
+  ];
+  if (effortSpec && effortSpec.options.length > 0) {
+    options.push({
+      id: 'thought_level',
+      category: 'thought_level',
+      currentValue: effort && effortSpec.options.some((entry) => entry.value === effort)
+        ? effort
+        : effortSpec.defaultEffort ?? effortSpec.options[0].value,
+      options: effortSpec.options,
+    });
+  }
+  return options;
+}
 
 function callClient(method: string, params: JsonRecord): Promise<JsonRecord> {
   const id = nextClientRequestId++;
@@ -56,6 +114,8 @@ function callClient(method: string, params: JsonRecord): Promise<JsonRecord> {
 }
 
 function buildSessionPayload(sessionId: string): JsonRecord {
+  const currentModel = sessionModels.get(sessionId) ?? 'gemini-4-neon';
+  const currentEffort = sessionEfforts.get(sessionId) ?? 'high';
   return {
     sessionId,
     modes: {
@@ -68,29 +128,19 @@ function buildSessionPayload(sessionId: string): JsonRecord {
       ],
     },
     models: {
-      currentModelId: 'gemini-4-carbon-high',
+      currentModelId: `${currentModel}-${currentEffort}`,
       availableModels: [
-        { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)', description: 'Flagship model' },
-        { modelId: 'gemini-3-flash', name: 'Gemini 3 Flash', description: 'Fast model' },
+        { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', description: 'Flagship model' },
+        { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)', description: 'Flagship model' },
+        { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)', description: 'Flagship model' },
+        { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)', description: 'Flagship model' },
+        { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)', description: 'Carbon model' },
+        { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)', description: 'Carbon model' },
+        { modelId: 'gemini-4-carbon-low', name: 'Gemini 4 Carbon (Low)', description: 'Carbon model' },
+        { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', description: 'Orchestrator model' },
       ],
     },
-    configOptions: [
-      {
-        id: 'model',
-        category: 'model',
-        currentValue: 'gemini-4-carbon-high',
-        options: [
-          { value: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
-          { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
-        ],
-      },
-      {
-        id: 'effort',
-        category: 'reasoning_effort',
-        currentValue: 'high',
-        options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
-      },
-    ],
+    configOptions: buildConfigOptions(currentModel, currentEffort),
   };
 }
 
@@ -101,6 +151,57 @@ async function handlePrompt(id: string | number, params: JsonRecord): Promise<vo
     .filter((block: JsonRecord) => block?.type === 'text' && typeof block.text === 'string')
     .map((block: JsonRecord) => block.text)
     .join('\n');
+
+  const pendingSteer = activeSteerWaiters.get(sessionId);
+  if (pendingSteer) {
+    activeSteerWaiters.delete(sessionId);
+    // Mirror real `agy acp`: resolve the superseded prompt immediately and
+    // continue streaming under the newly received prompt request.
+    pendingSteer(promptText);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    sendNotification('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `Steered:${promptText}` },
+      },
+    });
+    sendResult(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('[WAIT_FOR_STEER]')) {
+    sendNotification('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Working on initial task...' },
+      },
+    });
+    await new Promise<void>((resolve) => {
+      activeSteerWaiters.set(sessionId, () => resolve());
+      activePromptCancels.set(sessionId, () => {
+        activeSteerWaiters.delete(sessionId);
+        resolve();
+      });
+    });
+    const cancelled = !activePromptCancels.has(sessionId);
+    activePromptCancels.delete(sessionId);
+    sendResult(id, { stopReason: cancelled ? 'cancelled' : 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('[ECHO_PROMPT]')) {
+    sendNotification('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `Echo:${promptText}` },
+      },
+    });
+    sendResult(id, { stopReason: 'end_turn' });
+    return;
+  }
 
   if (promptText.includes('[WAIT_FOR_CANCEL]')) {
     if (promptText.includes('[WITH_PERMISSION]')) {
@@ -302,9 +403,27 @@ rl.on('line', (line) => {
     }
     case 'session/set_mode':
     case 'session/set_model':
-    case 'session/set_config_option':
       sendResult(id, {});
       break;
+    case 'session/set_config_option': {
+      const targetId = String(params.sessionId || '');
+      const configId = String(params.configId || '');
+      const value = String(params.value || '');
+      if (configId === 'model') {
+        const normalized = normalizeFixtureModel(value);
+        sessionModels.set(targetId, normalized);
+        const effortSpec = MODEL_EFFORTS[normalized];
+        if (effortSpec?.defaultEffort) {
+          sessionEfforts.set(targetId, effortSpec.defaultEffort);
+        }
+      } else if (configId === 'thought_level' || configId === 'effort') {
+        sessionEfforts.set(targetId, value);
+      }
+      const currentModel = sessionModels.get(targetId) ?? 'gemini-4-neon';
+      const currentEffort = sessionEfforts.get(targetId);
+      sendResult(id, { configOptions: buildConfigOptions(currentModel, currentEffort) });
+      break;
+    }
     case 'session/prompt':
       void handlePrompt(id, params);
       break;

@@ -460,6 +460,10 @@
       "weekly": "Weekly limit",
       "weekly_opus": "Weekly limit (Opus)",
       "weekly_sonnet": "Weekly limit (Sonnet)",
+      "gemini_five_hour": "Gemini 5-hour limit",
+      "gemini_weekly": "Gemini weekly limit",
+      "third_party_five_hour": "Claude / 3P 5-hour limit",
+      "third_party_weekly": "Claude / 3P weekly limit",
       "generic": "{{hours}}-hour limit",
       "unknown": "Usage limit"
     },
@@ -473,6 +477,7 @@
     "credits": "Credits balance: {{balance}}",
     "creditsUnlimited": "Credits: unlimited",
     "updatedFromCodexCli": "Queried through Codex, {{duration}}",
+    "updatedFromAntigravityCli": "Queried through Antigravity, {{duration}}",
     "cachedFallback": "Live query failed. Showing older data from the last session; try refreshing again.",
     "updatedFromCli": "Queried through Claude Code, {{duration}}",
     "justNow": "Just now",

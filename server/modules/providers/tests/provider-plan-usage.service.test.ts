@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   createProviderPlanUsageService,
+  parseAntigravityQuota,
   parseClaudeUsageBody,
   parseCodexRateLimits,
 } from '@/modules/providers/services/provider-plan-usage.service.js';
@@ -205,4 +206,79 @@ test('Codex manual refresh fetches live limits and timestamps completion, with f
   assert.equal(calls, 3);
   resolve(limits);
   await expired;
+});
+
+test('parseAntigravityQuota converts remaining_fraction into used percentages and handles epoch-zero sentinels', () => {
+  const result = parseAntigravityQuota({
+    plan_tier: 'Google AI Ultra',
+    quota: {
+      '3p-5h': { remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z', reset_in_seconds: 0 },
+      '3p-weekly': { remaining_fraction: 0.844, reset_time: '2026-11-05T08:00:00Z', reset_in_seconds: 500000 },
+      'gemini-5h': { remaining_fraction: 0.897, reset_time: '2026-10-30T03:00:00Z', reset_in_seconds: 10800 },
+      'gemini-weekly': { remaining_fraction: 0.25, reset_time: '2026-10-29T23:00:00Z', reset_in_seconds: 0 },
+      'disabled-bucket': { remaining_fraction: 0.5, disabled: true },
+    },
+  }, new Date(NOW).toISOString(), NOW);
+
+  assert.equal(result.status, 'ok');
+  assert.equal(result.planName, 'Google AI Ultra');
+  assert.equal(result.source, 'cli');
+  assert.deepEqual(
+    result.windows.map((w) => ({ id: w.id, usedPercent: w.usedPercent, resetsAt: w.resetsAt, windowMinutes: w.windowMinutes })),
+    [
+      { id: 'gemini_five_hour', usedPercent: 10.3, resetsAt: '2026-10-30T03:00:00.000Z', windowMinutes: 300 },
+      { id: 'gemini_weekly', usedPercent: 0, resetsAt: null, windowMinutes: 10_080 },
+      { id: 'third_party_five_hour', usedPercent: 0, resetsAt: null, windowMinutes: 300 },
+      { id: 'third_party_weekly', usedPercent: 15.6, resetsAt: '2026-11-05T08:00:00.000Z', windowMinutes: 10_080 },
+    ],
+  );
+});
+
+test('Antigravity caches live quota for five minutes, coalesces concurrent misses, and sanitizes timeouts', async () => {
+  let now = NOW;
+  let calls = 0;
+  let resolve!: (result: { plan_tier: string | null; quota: Record<string, { remaining_fraction: number; reset_time: string }> }) => void;
+  const service = createProviderPlanUsageService({
+    now: () => now,
+    queryAntigravityUsage: () => {
+      calls += 1;
+      return new Promise((done) => { resolve = done; });
+    },
+  });
+
+  const first = service.getPlanUsage('antigravity');
+  const second = service.getPlanUsage('antigravity');
+  assert.equal(calls, 1);
+  resolve({
+    plan_tier: 'Google AI Ultra',
+    quota: {
+      'gemini-5h': { remaining_fraction: 0.8, reset_time: '2026-10-30T04:00:00Z' },
+    },
+  });
+  const result = await first;
+  assert.deepEqual(result, await second);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.windows[0].usedPercent, 20);
+
+  now += 299_999;
+  assert.deepEqual(await service.getPlanUsage('antigravity'), result);
+  assert.equal(calls, 1);
+
+  const manual = service.getPlanUsage('antigravity', { forceRefresh: true });
+  assert.equal(calls, 2);
+  resolve({
+    plan_tier: 'Google AI Ultra',
+    quota: {
+      'gemini-5h': { remaining_fraction: 0.65, reset_time: '2026-10-30T04:00:00Z' },
+    },
+  });
+  assert.equal((await manual).windows[0].usedPercent, 35);
+
+  const timeoutService = createProviderPlanUsageService({
+    now: () => NOW,
+    queryAntigravityUsage: async () => {
+      throw new AppError('timeout', { code: 'ANTIGRAVITY_USAGE_TIMEOUT', statusCode: 504 });
+    },
+  });
+  assert.equal((await timeoutService.getPlanUsage('antigravity')).status, 'timeout');
 });

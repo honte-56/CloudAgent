@@ -12,9 +12,15 @@ import {
   mapAntigravityPlanTodos,
   normalizeAntigravityToolCall,
 } from '@/modules/providers/list/antigravity/antigravity-items.provider.js';
-import { buildClaudeUserContent, normalizeAttachmentDescriptors } from '@/shared/image-attachments.js';
+import {
+  buildClaudeUserContent,
+  isImageAttachmentDescriptor,
+  normalizeAttachmentDescriptors,
+  type ChatAttachmentDescriptor,
+} from '@/shared/image-attachments.js';
 import type {
   AnyRecord,
+  NativeQueuedMessage,
   ProviderPermissionDecision,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
@@ -45,8 +51,17 @@ type ActiveAntigravityTurn = {
   client: AcpClientLike | null;
   acpSessionId: string | null;
   aborted: boolean;
+  closing: boolean;
   abortFinished: Promise<void> | null;
   promptSettled: Promise<void>;
+  activePromptCount: number;
+  queuedInputs: NativeQueuedMessage[];
+  queueReceipts: Map<string, NativeQueuedMessage>;
+  sendPrompt: (
+    content: string,
+    attachments: ChatAttachmentDescriptor[],
+    options?: { echoId?: string },
+  ) => Promise<void>;
   cancel: (reason: Error) => void;
 };
 
@@ -156,6 +171,46 @@ function readAutoApprovalKind(permissionMode: string, params: AnyRecord): string
   return null;
 }
 
+async function buildAcpPromptPayload(
+  rawText: string,
+  images: unknown,
+  files: unknown,
+  workingDir: string,
+): Promise<AnyRecord[]> {
+  const promptWithFiles = appendFilesInputTag(rawText, files);
+  const imageBlocks = await buildClaudeUserContent('', images, workingDir);
+  const promptPayload: AnyRecord[] = [];
+  if (promptWithFiles || imageBlocks.length === 0) {
+    promptPayload.push({ type: 'text', text: promptWithFiles });
+  }
+  for (const block of imageBlocks) {
+    if (block.type === 'image') {
+      promptPayload.push({
+        type: 'image',
+        data: block.source.data,
+        mimeType: block.source.media_type,
+      });
+    }
+  }
+  return promptPayload;
+}
+
+function isEffortConfigOption(opt: AnyRecord): boolean {
+  const category = readOptionalString(opt.category)?.toLowerCase() ?? '';
+  const id = readOptionalString(opt.id)?.toLowerCase() ?? '';
+  return category === 'thought_level' || category === 'reasoning_effort' || /effort|thinking/.test(id);
+}
+
+function effortOptionSupportsValue(effortOption: AnyRecord, value: string): boolean {
+  if (!Array.isArray(effortOption.options) || effortOption.options.length === 0) {
+    return true;
+  }
+  return effortOption.options.some((rawChoice) => {
+    const choice = readObjectRecord(rawChoice);
+    return readOptionalString(choice?.value) === value;
+  });
+}
+
 /**
  * Creates an isolated Antigravity ACP runtime instance.
  *
@@ -168,6 +223,19 @@ export function createAntigravityRuntime(
   const activeTurns = new Map<string, ActiveAntigravityTurn>();
   const pendingPrompts = new Map<string, PendingAntigravityPrompt>();
   const rememberedApprovals = new Map<string, Set<string>>();
+
+  const findActiveTurn = (sessionId: string): ActiveAntigravityTurn | undefined => {
+    const direct = activeTurns.get(sessionId);
+    if (direct) {
+      return direct;
+    }
+    for (const candidate of activeTurns.values()) {
+      if (candidate.acpSessionId === sessionId) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
 
   const rememberApproval = (chatKey: string, approvalKey: string): void => {
     const existing = rememberedApprovals.get(chatKey) ?? new Set<string>();
@@ -216,8 +284,15 @@ export function createAntigravityRuntime(
       client: null,
       acpSessionId: null,
       aborted: false,
+      closing: false,
       abortFinished: null,
       promptSettled,
+      activePromptCount: 0,
+      queuedInputs: [],
+      queueReceipts: new Map(),
+      sendPrompt: async () => {
+        throw new Error('Antigravity session is still starting; try again in a moment.');
+      },
       cancel: (reason) => failPrompt(reason),
     };
     activeTurns.set(turnKey, turn);
@@ -630,21 +705,27 @@ export function createAntigravityRuntime(
       const availableModels = Array.isArray(modelsInfo?.availableModels)
         ? (modelsInfo.availableModels as AnyRecord[])
         : [];
-      const configOptions = Array.isArray(sessionResult.configOptions)
+      let currentConfigOptions = Array.isArray(sessionResult.configOptions)
         ? (sessionResult.configOptions as AnyRecord[])
         : [];
+      const initialModelConfigOption = currentConfigOptions.find((opt) =>
+        readOptionalString(opt.category) === 'model' || readOptionalString(opt.id) === 'model');
       if (resolvedModel) {
         const acpModelId = stripAntigravityPrefix(resolvedModel, availableModels);
         activeModel = acpModelId;
-        const modelConfigOption = configOptions.find((opt) =>
-          readOptionalString(opt.category) === 'model' || readOptionalString(opt.id) === 'model');
         try {
-          if (modelConfigOption && readOptionalString(modelConfigOption.id)) {
-            await client.call('session/set_config_option', {
+          if (initialModelConfigOption && readOptionalString(initialModelConfigOption.id)) {
+            const setModelResult = await client.call('session/set_config_option', {
               sessionId: acpSessionId,
-              configId: readOptionalString(modelConfigOption.id),
+              configId: readOptionalString(initialModelConfigOption.id),
               value: acpModelId,
             });
+            if (Array.isArray(setModelResult?.configOptions)) {
+              currentConfigOptions = setModelResult.configOptions as AnyRecord[];
+              const updatedModelConfig = currentConfigOptions.find((opt) =>
+                readOptionalString(opt.category) === 'model' || readOptionalString(opt.id) === 'model');
+              activeModel = readOptionalString(updatedModelConfig?.currentValue) ?? activeModel;
+            }
           } else {
             await client.call('session/set_model', {
               sessionId: acpSessionId,
@@ -657,16 +738,18 @@ export function createAntigravityRuntime(
           }
         }
       } else {
-        activeModel = readOptionalString(modelsInfo?.currentModelId) ?? activeModel;
+        activeModel = readOptionalString(initialModelConfigOption?.currentValue)
+          ?? readOptionalString(modelsInfo?.currentModelId)
+          ?? activeModel;
       }
 
       if (typeof options.effort === 'string' && options.effort && options.effort !== 'default') {
-        const effortOption = configOptions.find((opt) => {
-          const category = readOptionalString(opt.category)?.toLowerCase() ?? '';
-          const id = readOptionalString(opt.id)?.toLowerCase() ?? '';
-          return category === 'thought_level' || category === 'reasoning_effort' || /effort|thinking/.test(id);
-        });
-        if (effortOption && readOptionalString(effortOption.id)) {
+        const effortOption = currentConfigOptions.find(isEffortConfigOption);
+        if (
+          effortOption
+          && readOptionalString(effortOption.id)
+          && effortOptionSupportsValue(effortOption, options.effort)
+        ) {
           try {
             await client.call('session/set_config_option', {
               sessionId: acpSessionId,
@@ -685,29 +768,130 @@ export function createAntigravityRuntime(
         throw new Error('aborted');
       }
 
-      const promptWithFiles = appendFilesInputTag(rawPromptText, options.files);
-      const imageBlocks = await buildClaudeUserContent('', options.images, workingDir);
-      const promptPayload: AnyRecord[] = [{ type: 'text', text: promptWithFiles }];
-      for (const block of imageBlocks) {
-        if (block.type === 'image') {
-          promptPayload.push({
-            type: 'image',
-            data: block.source.data,
-            mimeType: block.source.media_type,
-          });
+      const checkDrainOrFinish = () => {
+        if (turn.activePromptCount > 0) {
+          return;
         }
-      }
+        if (turn.aborted || turn.closing) {
+          settlePrompt();
+          return;
+        }
+        const nextQueued = turn.queuedInputs.shift();
+        if (nextQueued) {
+          turn.queueReceipts.delete(nextQueued.id);
+          void dispatchPrompt(nextQueued.content, nextQueued.attachments, { echoId: nextQueued.id })
+            .catch((error) => {
+              failPrompt(error instanceof Error ? error : new Error(String(error)));
+            });
+          return;
+        }
+        turn.closing = true;
+        settlePrompt();
+      };
 
-      const promptResult = await Promise.race([
-        client.call('session/prompt', { sessionId: acpSessionId, prompt: promptPayload }, 0),
-        promptRace.then((): AnyRecord => ({})),
-      ]);
-      stopReason = readOptionalString(promptResult.stopReason) ?? 'end_turn';
-      settlePrompt();
+      const dispatchPrompt = async (
+        content: string,
+        attachments: ChatAttachmentDescriptor[],
+        promptOptions: { echoId?: string; rawImages?: unknown; rawFiles?: unknown; isInitial?: boolean } = {},
+      ): Promise<void> => {
+        if (turn.aborted || turn.closing || !turn.client || !turn.acpSessionId) {
+          throw new Error('No active Antigravity session accepts live input.');
+        }
+        // Reserve the slot before async attachment reads so an in-flight prompt
+        // finishing during disk I/O cannot close the ACP session early.
+        turn.activePromptCount += 1;
+        let promptPayload: AnyRecord[];
+        try {
+          const images = promptOptions.rawImages ?? attachments.filter(isImageAttachmentDescriptor);
+          const files = promptOptions.rawFiles ?? attachments.filter((file) => !isImageAttachmentDescriptor(file));
+          promptPayload = await buildAcpPromptPayload(content.trim(), images, files, workingDir);
+          if (turn.aborted || turn.closing || !turn.client || !turn.acpSessionId) {
+            throw new Error('No active Antigravity session accepts live input.');
+          }
+        } catch (error) {
+          turn.activePromptCount = Math.max(0, turn.activePromptCount - 1);
+          checkDrainOrFinish();
+          throw error;
+        }
+
+        flushTextBlock();
+        closeThoughtBlock();
+
+        let awaitingImmediateCheck = !promptOptions.isInitial;
+        const promptPromise = turn.client.call('session/prompt', {
+          sessionId: turn.acpSessionId,
+          prompt: promptPayload,
+        }, 0);
+
+        // Attach settlement tracking before returning to callers so `agy acp`'s
+        // handoff (which resolves the superseded prompt immediately) keeps the
+        // live session open until the latest steered or queued prompt finishes.
+        void promptPromise.then(
+          (promptResult) => {
+            stopReason = readOptionalString(promptResult.stopReason) ?? 'end_turn';
+            turn.activePromptCount = Math.max(0, turn.activePromptCount - 1);
+            checkDrainOrFinish();
+          },
+          (error) => {
+            turn.activePromptCount = Math.max(0, turn.activePromptCount - 1);
+            if (awaitingImmediateCheck || turn.aborted) {
+              checkDrainOrFinish();
+              return;
+            }
+            failPrompt(error instanceof Error ? error : new Error(String(error)));
+          },
+        );
+
+        if (!promptOptions.isInitial) {
+          // Wait one tick so immediate RPC/pipe rejections surface directly to
+          // `steer()` / `queue.sendNow()` without echoing a phantom user row or
+          // tearing down the running turn.
+          let immediateError: Error | null = null;
+          await Promise.race([
+            promptPromise.then(
+              () => undefined,
+              (error) => {
+                immediateError = error instanceof Error ? error : new Error(String(error));
+              },
+            ),
+            new Promise<void>((resolve) => setImmediate(resolve)),
+          ]);
+          awaitingImmediateCheck = false;
+          if (immediateError) {
+            throw immediateError;
+          }
+          if (promptOptions.echoId) {
+            send(createNormalizedMessage({
+              kind: 'text',
+              role: 'user',
+              id: promptOptions.echoId,
+              content,
+              images: attachments.filter(isImageAttachmentDescriptor),
+              files: attachments.filter((file) => !isImageAttachmentDescriptor(file)),
+              provider: PROVIDER,
+              sessionId: turnSessionId(),
+            }));
+          }
+        }
+      };
+
+      turn.sendPrompt = (content, attachments, promptOptions) =>
+        dispatchPrompt(content, attachments, promptOptions);
+
+      await dispatchPrompt(rawPromptText, [], {
+        rawImages: options.images,
+        rawFiles: options.files,
+        isInitial: true,
+      });
+      await promptRace;
     } catch (error) {
       turnError = error instanceof Error ? error : new Error(String(error));
+      turn.closing = true;
       settlePrompt();
     } finally {
+      turn.closing = true;
+      turn.queuedInputs.length = 0;
+      turn.queueReceipts.clear();
       settleTurnWork();
       for (const requestId of Array.from(turnPromptIds)) {
         pendingPrompts.get(requestId)?.settle('cancelled');
@@ -778,7 +962,7 @@ export function createAntigravityRuntime(
   }
 
   async function abortSession(sessionId: string): Promise<boolean> {
-    const turn = activeTurns.get(sessionId);
+    const turn = findActiveTurn(sessionId);
     if (!turn) {
       return false;
     }
@@ -789,6 +973,9 @@ export function createAntigravityRuntime(
     }
 
     turn.aborted = true;
+    turn.closing = true;
+    turn.queuedInputs.length = 0;
+    turn.queueReceipts.clear();
     turn.abortFinished = (async () => {
       for (const prompt of Array.from(pendingPrompts.values())) {
         if (prompt.sessionId === sessionId || prompt.sessionId === turn.acpSessionId) {
@@ -812,6 +999,93 @@ export function createAntigravityRuntime(
     return true;
   }
 
+  function canSteer(sessionId: string): boolean {
+    const turn = findActiveTurn(sessionId);
+    return Boolean(
+      turn
+      && turn.client
+      && turn.acpSessionId
+      && !turn.aborted
+      && !turn.closing
+      && turn.activePromptCount > 0,
+    );
+  }
+
+  async function steer(
+    sessionId: string,
+    content: string,
+    attachments: ChatAttachmentDescriptor[] = [],
+  ): Promise<void> {
+    const turn = findActiveTurn(sessionId);
+    if (!turn || !turn.client || !turn.acpSessionId || turn.aborted || turn.closing || turn.activePromptCount === 0) {
+      throw new Error('当前任务尚未开始或已经结束，请稍后重试或使用普通发送。');
+    }
+    await turn.sendPrompt(content, attachments);
+  }
+
+  const queue = {
+    async list(sessionId: string): Promise<NativeQueuedMessage[]> {
+      const turn = findActiveTurn(sessionId);
+      if (!turn || turn.aborted || turn.closing) {
+        return [];
+      }
+      return turn.queuedInputs.map((entry) => ({
+        id: entry.id,
+        content: entry.content,
+        attachments: [...entry.attachments],
+      }));
+    },
+    async add(
+      sessionId: string,
+      content: string,
+      attachments: ChatAttachmentDescriptor[],
+      requestId: string,
+    ): Promise<NativeQueuedMessage> {
+      const turn = findActiveTurn(sessionId);
+      if (!turn || turn.aborted || turn.closing) {
+        throw new Error('The current task has ended. Send this message normally.');
+      }
+      const existing = turn.queueReceipts.get(requestId);
+      if (existing) {
+        return existing;
+      }
+      const entry: NativeQueuedMessage = {
+        id: requestId,
+        content,
+        attachments: [...attachments],
+      };
+      turn.queuedInputs.push(entry);
+      turn.queueReceipts.set(requestId, entry);
+      return entry;
+    },
+    async cancel(sessionId: string, id: string): Promise<boolean> {
+      const turn = findActiveTurn(sessionId);
+      if (!turn) {
+        return false;
+      }
+      const index = turn.queuedInputs.findIndex((entry) => entry.id === id);
+      if (index < 0) {
+        return false;
+      }
+      turn.queuedInputs.splice(index, 1);
+      turn.queueReceipts.delete(id);
+      return true;
+    },
+    async sendNow(sessionId: string, id: string): Promise<void> {
+      const turn = findActiveTurn(sessionId);
+      if (!turn || turn.aborted || turn.closing) {
+        throw new Error('The active task has ended; send this message normally.');
+      }
+      const index = turn.queuedInputs.findIndex((entry) => entry.id === id);
+      if (index < 0) {
+        return;
+      }
+      const [entry] = turn.queuedInputs.splice(index, 1);
+      turn.queueReceipts.delete(id);
+      await turn.sendPrompt(entry.content, entry.attachments, { echoId: entry.id });
+    },
+  };
+
   function resolvePrompt(requestId: string, decision: ProviderPermissionDecision): void {
     pendingPrompts.get(requestId)?.answer(decision);
   }
@@ -832,6 +1106,9 @@ export function createAntigravityRuntime(
   return {
     run: runTurn,
     abort: abortSession,
+    canSteer,
+    steer,
+    queue,
     permissions: {
       resolve: resolvePrompt,
       listPending: listPendingPrompts,

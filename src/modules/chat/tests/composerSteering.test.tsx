@@ -40,7 +40,7 @@ vi.mock('@/shared/api', () => {
 
 const PROJECT = { projectId: 'p', fullPath: '/tmp/p' } as Project;
 
-function composer(provider: 'codex' | 'claude' | 'cursor' = 'codex', background = false, send?: (message: unknown) => Promise<void>) {
+function composer(provider: 'codex' | 'claude' | 'antigravity' | 'cursor' = 'codex', background = false, send?: (message: unknown) => Promise<void>) {
   const messages: ChatMessage[] = [];
   const view = renderHook(({ session }: { session: { id: string } }) => useChatComposerState({
     selectedProject: PROJECT,
@@ -82,7 +82,7 @@ test('successive queued messages append in the native queue instead of overwriti
   view.unmount();
 });
 
-for (const provider of ['codex', 'claude'] as const) {
+for (const provider of ['codex', 'claude', 'antigravity'] as const) {
   test(`${provider} queued arrow waits for acknowledgement and preserves new composer text`, async () => {
     let acknowledge!: (result: unknown) => void;
     steerSession.mockReturnValue(new Promise((resolve) => { acknowledge = resolve; }));

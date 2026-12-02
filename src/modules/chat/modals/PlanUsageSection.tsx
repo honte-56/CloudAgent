@@ -38,9 +38,25 @@ type PlanUsageSectionProps = {
   provider: string | undefined;
 };
 
-const RESET_TIME_FORMAT = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+const RESET_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
 });
+
+const RESET_DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+const formatResetTimestamp = (resetMs: number, nowMs: number) => (
+  Math.abs(resetMs - nowMs) >= 24 * 3_600_000
+    ? RESET_DATE_TIME_FORMAT.format(resetMs)
+    : RESET_TIME_FORMAT.format(resetMs)
+);
 
 const KNOWN_WINDOW_IDS = new Set([
   'five_hour',
@@ -75,8 +91,8 @@ const formatDuration = (deltaMs: number) => {
 };
 
 /**
- * Rendered inside the /cost token-usage modal: shows the subscription's
- * rate-limit windows for the conversation's provider (Claude or Codex).
+ * Rendered inside the /cost usage modal: shows the subscription's rate-limit
+ * windows for the conversation's provider (Claude, Codex, or Antigravity).
  */
 export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
   const { t } = useTranslation('chat');
@@ -207,7 +223,7 @@ export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
               <div key={window.id}>
                 <div className="flex items-baseline justify-between gap-3 text-xs">
                   <span className="font-medium text-foreground">{windowLabel(window)}</span>
-                  <span className="font-mono text-foreground">{Math.round(percent)}%</span>
+                  <span className="font-medium tabular-nums text-foreground">{Math.round(percent)}%</span>
                 </div>
                 <div
                   className="mt-1.5 h-2 overflow-hidden rounded-full bg-muted"
@@ -218,8 +234,8 @@ export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
                   aria-valuenow={Math.round(percent)}
                 >
                   <div
-                    className={`h-full rounded-full transition-all ${barToneClass(percent)}`}
-                    style={{ width: `${percent}%` }}
+                    className={`h-full rounded-full transition-all ${percent > 0 ? 'min-w-2 ' : ''}${barToneClass(percent)}`}
+                    style={{ width: percent > 0 ? `${percent}%` : '0%' }}
                   />
                 </div>
                 <p className="mt-1 text-[11px] text-muted-foreground">
@@ -227,7 +243,7 @@ export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
                     <>
                       {t('planUsage.resetsIn', { duration: durationText(resetMs - nowMs) })}
                       {' · '}
-                      <time dateTime={window.resetsAt!}>{RESET_TIME_FORMAT.format(resetMs)} UTC+8</time>
+                      <time dateTime={window.resetsAt!}>{formatResetTimestamp(resetMs, nowMs)}</time>
                     </>
                   ) : t('planUsage.windowReset')}
                 </p>
@@ -236,11 +252,11 @@ export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
           })}
 
           {data.credits && (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs tabular-nums text-muted-foreground">
               {data.credits.unlimited
                 ? t('planUsage.creditsUnlimited')
                 : data.credits.balance !== null
-                  ? t('planUsage.credits', { balance: Number(data.credits.balance).toLocaleString(undefined, { maximumFractionDigits: 2 }) })
+                  ? t('planUsage.credits', { balance: Number(data.credits.balance).toLocaleString('en-US', { maximumFractionDigits: 2 }) })
                   : null}
             </p>
           )}

@@ -420,9 +420,9 @@
       "modelsEyebrow": "Model selection",
       "modelsTitle": "Choose a Model",
       "modelsSubtitle": "Pick the model this provider should use.",
-      "costEyebrow": "Session telemetry",
-      "costTitle": "Token Usage",
-      "costSubtitle": "Input, output, and total token counts for this session.",
+      "costEyebrow": "Usage & quota",
+      "costTitle": "Usage Overview",
+      "costSubtitle": "Plan rate limits and token counts for this session.",
       "statusEyebrow": "Runtime health",
       "statusTitle": "System Status",
       "statusSubtitle": "Version, provider, runtime, and environment details in one place.",
@@ -448,6 +448,13 @@
     "customModelsOnlyHint": "Hide the built-in {{provider}} models from every model picker and make your first model the default. Built-in models stay listed until you add a model.",
     "builtInModelsHidden": "Hidden from model pickers while “Use only my models” is on.",
     "customModelsOnlyFailed": "Unable to change this setting."
+  },
+  "cost": {
+    "provider": "Provider",
+    "model": "Model",
+    "sessionTokens": "Session tokens",
+    "breakdownSummary": "In {{input}} · Out {{output}}",
+    "unknown": "Unknown"
   },
   "planUsage": {
     "title": "Plan usage",

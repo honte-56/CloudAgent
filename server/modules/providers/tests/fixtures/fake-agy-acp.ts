@@ -246,6 +246,58 @@ async function handlePrompt(id: string | number, params: JsonRecord): Promise<vo
     return;
   }
 
+  if (promptText.includes('[ASK_QUESTION_ELICITATION]')) {
+    sendNotification('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-ask-1',
+        name: 'ask_question',
+        rawInput: {
+          questions: [
+            { question: 'Pick a layout', options: ['Compact', 'Detailed'], is_multi_select: false },
+            { question: 'Pick extras', options: ['Quota', 'Tokens'], is_multi_select: true },
+          ],
+        },
+        status: 'pending',
+      },
+    });
+
+    const elicited = await callClient('elicitation/create', {
+      sessionId,
+      mode: 'form',
+      message: 'The agent has 2 questions.',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          q1: { type: 'string', title: 'Pick a layout', enum: ['Compact', 'Detailed'] },
+          q1_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Pick a layout' },
+          q2: { type: 'array', title: 'Pick extras', items: { type: 'string', enum: ['Quota', 'Tokens'] } },
+          q2_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Pick extras' },
+        },
+      },
+    });
+
+    sendNotification('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-ask-1',
+        status: 'completed',
+        rawOutput: elicited,
+      },
+    });
+    sendNotification('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `elicited=${JSON.stringify(elicited)}` },
+      },
+    });
+    sendResult(id, { stopReason: 'end_turn' });
+    return;
+  }
+
   if (promptText.includes('[ASK_PERMISSION]')) {
     const first = await callClient('session/request_permission', {
       sessionId,

@@ -63,6 +63,7 @@ function buildSampleTranscript(workspacePath: string): string {
       cache_read_tokens: 80,
       output_tokens: 35,
       thinking: 'Check the entry file first.',
+      content: 'Reading app.ts now.',
       tool_calls: [
         { name: 'read_file', args: { Path: JSON.stringify(targetFile), StartLine: 1, EndLine: 10 } },
       ],
@@ -131,7 +132,7 @@ test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, str
       const sessionsProvider = new AntigravitySessionsProvider();
       const history = await sessionsProvider.fetchHistory(sessionId, { limit: 50, offset: 0 });
 
-      assert.equal(history.total, 5);
+      assert.equal(history.total, 6);
       assert.equal(history.hasMore, false);
       assert.deepEqual(
         history.messages.map((msg) => ({
@@ -144,12 +145,13 @@ test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, str
         [
           { kind: 'text', role: 'user', toolName: undefined, toolId: undefined, content: 'Inspect app.ts' },
           { kind: 'thinking', role: undefined, toolName: undefined, toolId: undefined, content: 'Check the entry file first.' },
+          { kind: 'text', role: 'assistant', toolName: undefined, toolId: undefined, content: 'Reading app.ts now.' },
           { kind: 'tool_use', role: undefined, toolName: 'Read', toolId: `antigravity:${sessionId}:step:1:tool:0`, content: undefined },
           { kind: 'tool_result', role: undefined, toolName: undefined, toolId: `antigravity:${sessionId}:step:1:tool:0`, content: 'export const app = true;' },
           { kind: 'text', role: 'assistant', toolName: undefined, toolId: undefined, content: 'app.ts exports `app`.' },
         ],
       );
-      assert.deepEqual(history.messages[2]?.toolInput, {
+      assert.deepEqual(history.messages[3]?.toolInput, {
         file_path: path.join(workspacePath, 'src', 'app.ts'),
         offset: 1,
         limit: 10,
@@ -169,7 +171,7 @@ test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, str
 
       const countOnly = await sessionsProvider.fetchHistory(sessionId, { limit: 0, offset: 0 });
       assert.equal(countOnly.messages.length, 0);
-      assert.equal(countOnly.total, 5);
+      assert.equal(countOnly.total, 6);
       assert.equal(countOnly.hasMore, true);
 
       const page = await sessionsProvider.fetchHistory(sessionId, { limit: 2, offset: 1 });

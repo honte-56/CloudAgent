@@ -212,6 +212,7 @@ export class AntigravityAcpClient {
       clientCapabilities: {
         fs: { readTextFile: true, writeTextFile: true },
         terminal: true,
+        elicitation: { form: true },
       },
     });
     this.initializeResult = result;
@@ -330,6 +331,11 @@ export class AntigravityAcpClient {
 
       if (method === 'session/request_permission') {
         reply({ outcome: { outcome: 'cancelled' } });
+        return;
+      }
+
+      if (method === 'elicitation/create') {
+        reply({ action: 'cancel' });
         return;
       }
 

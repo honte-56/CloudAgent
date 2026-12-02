@@ -80,11 +80,13 @@ const getProviderLabel = (provider: string | undefined, fallback = 'Unknown') =>
   return PROVIDER_LABELS[provider] || provider;
 };
 
+const NUMBER_FORMAT = new Intl.NumberFormat('en-US');
+
 const formatNumber = (value: number) => {
   if (!Number.isFinite(value)) {
     return '0';
   }
-  return value.toLocaleString();
+  return NUMBER_FORMAT.format(value);
 };
 
 function MetricCard({
@@ -424,79 +426,55 @@ function ModelsContent({
 }
 
 function CostContent({ data }: { data: CostCommandData }) {
+  const { t } = useTranslation('chat');
   const used = Number(data.tokenUsage?.used ?? 0);
   const total = Number(data.tokenUsage?.total ?? 0);
-  const model = data.model || 'Unknown';
-  const provider = getProviderLabel(data.provider, data.provider || 'Unknown');
+  const model = data.model || t('cost.unknown');
+  const provider = getProviderLabel(data.provider, data.provider || t('cost.unknown'));
   const hasBreakdown =
     typeof data.tokenBreakdown?.input === 'number' ||
     typeof data.tokenBreakdown?.output === 'number';
-  const usageRows = [
-    { label: 'Total tokens used', value: formatNumber(used), icon: Activity },
-    ...(hasBreakdown
-      ? [
-          {
-            label: 'Input tokens',
-            value: formatNumber(Number(data.tokenBreakdown?.input ?? 0)),
-            icon: TerminalSquare,
-          },
-          {
-            label: 'Output tokens',
-            value: formatNumber(Number(data.tokenBreakdown?.output ?? 0)),
-            icon: Coins,
-          },
-        ]
-      : [
-          {
-            label: 'Breakdown',
-            value: 'Unavailable',
-            icon: TerminalSquare,
-          },
-        ]),
-    // Only when it is consistent with what was actually used. Claude reports
-    // the window its model has once a turn completes, but until then (and for
-    // providers that report none) it is the CONTEXT_WINDOW setting, which cannot
-    // know whether a session runs a 200K or a 1M variant of the same model —
-    // and a row reading "used 404,009 / window 160,000" is worse than no row.
-    ...(total > used
-      ? [{ label: 'Context window', value: formatNumber(total), icon: Gauge }]
-      : []),
-  ];
+  const inputTokens = formatNumber(Number(data.tokenBreakdown?.input ?? 0));
+  const outputTokens = formatNumber(Number(data.tokenBreakdown?.output ?? 0));
+  // Only show the window when consistent with actual usage; static fallback
+  // settings can otherwise read "used 404,009 / window 160,000".
+  const hasValidWindow = total > used;
 
   return (
-    <div className="space-y-4">
-      <div className="overflow-hidden rounded-2xl border border-border/70 bg-background/75">
-        {usageRows.map((row) => {
-          const Icon = row.icon;
-
-          return (
-            <div
-              key={row.label}
-              className="flex items-center justify-between gap-4 border-b border-border/60 px-4 py-3 last:border-b-0"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
-                  <Icon className="h-4 w-4" />
-                </span>
-                <span className="truncate text-sm font-medium text-foreground">{row.label}</span>
-              </div>
-              <span className="shrink-0 font-mono text-sm font-semibold text-foreground">{row.value}</span>
-            </div>
-          );
-        })}
-      </div>
-
+    <div className="space-y-3.5">
       <PlanUsageSection provider={data.provider} />
 
       <div className="rounded-2xl border border-border/70 bg-muted/20 p-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">Provider</p>
-            <p className="mt-1 text-sm font-semibold text-foreground">{provider}</p>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              {t('cost.provider')}
+            </p>
+            <p className="mt-1 truncate text-sm font-semibold text-foreground">{provider}</p>
           </div>
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">Model</p>
-            <p className="mt-1 break-all font-mono text-sm text-foreground">{model}</p>
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              {t('cost.model')}
+            </p>
+            <p className="mt-1 break-all font-mono text-xs font-medium leading-5 text-foreground sm:text-sm">
+              {model}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-border/60 pt-3 text-xs">
+          <span className="text-muted-foreground">{t('cost.sessionTokens')}</span>
+          <div className="flex flex-wrap items-baseline gap-x-1.5 tabular-nums text-foreground">
+            <span className="font-semibold">
+              {hasValidWindow
+                ? `${formatNumber(used)} / ${formatNumber(total)}`
+                : formatNumber(used)}
+            </span>
+            {hasBreakdown && (
+              <span className="text-[11px] text-muted-foreground">
+                ({t('cost.breakdownSummary', { input: inputTokens, output: outputTokens })})
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -560,6 +538,8 @@ function CommandResultModal({
   const isOpen = Boolean(payload);
   const kind = payload?.kind;
   const isModelsModal = kind === 'models';
+  const isCostModal = kind === 'cost';
+  const usesFixedViewport = kind === 'help' || kind === 'models';
 
   const modalMeta = {
     help: {
@@ -590,24 +570,33 @@ function CommandResultModal({
 
   const activeMeta = kind ? modalMeta[kind] : null;
   const HeaderIcon = activeMeta?.icon || Sparkles;
+  const isCompactHeader = isModelsModal || isCostModal;
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="squircle flex h-[min(92dvh,48rem)] w-[calc(100vw-1rem)] max-w-5xl flex-col overflow-hidden rounded-3xl border-border/80 bg-popover/95 p-0 shadow-floating backdrop-blur-xl sm:w-[min(94vw,64rem)]">
+      <DialogContent
+        className={`squircle flex w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-3xl border-border/80 bg-popover/95 p-0 shadow-floating backdrop-blur-xl ${
+          usesFixedViewport
+            ? 'h-[min(92dvh,48rem)] max-w-5xl sm:w-[min(94vw,64rem)]'
+            : isCostModal
+              ? 'max-h-[min(92dvh,44rem)] max-w-lg sm:w-[min(92vw,32rem)]'
+              : 'max-h-[min(92dvh,48rem)] max-w-4xl sm:w-[min(94vw,52rem)]'
+        }`}
+      >
         <DialogTitle>{activeMeta?.title || t('chat:misc.modalMeta.commandResult')}</DialogTitle>
 
         <div
           className={`flex shrink-0 items-start justify-between gap-3 border-b border-border bg-popover ${
-            isModelsModal ? 'px-4 py-3 sm:px-5 sm:py-4' : 'px-4 py-4 sm:px-6 sm:py-5'
+            isCompactHeader ? 'px-4 py-3.5 sm:px-5 sm:py-4' : 'px-4 py-4 sm:px-6 sm:py-5'
           }`}
         >
           <div className="flex min-w-0 items-center gap-3">
             <div
               className={`flex shrink-0 items-center justify-center rounded-xl border border-border bg-muted text-foreground ${
-                isModelsModal ? 'h-9 w-9' : 'h-10 w-10'
+                isCompactHeader ? 'h-9 w-9' : 'h-10 w-10'
               }`}
             >
-              <HeaderIcon className={isModelsModal ? 'h-4 w-4' : 'h-5 w-5'} />
+              <HeaderIcon className={isCompactHeader ? 'h-4 w-4' : 'h-5 w-5'} />
             </div>
             <div className="min-w-0">
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
@@ -634,7 +623,11 @@ function CommandResultModal({
           </Button>
         </div>
 
-        <div className="settings-content-enter min-h-0 flex-1 overflow-hidden px-4 py-4 sm:px-6 sm:py-5">
+        <div
+          className={`settings-content-enter min-h-0 flex-1 ${
+            usesFixedViewport ? 'overflow-hidden' : 'scrollbar-thin overflow-y-auto'
+          } ${isCostModal ? 'px-4 py-4 sm:px-5 sm:py-4' : 'px-4 py-4 sm:px-6 sm:py-5'}`}
+        >
           {payload?.kind === 'help' && <HelpContent data={payload.data as HelpCommandData} />}
           {payload?.kind === 'models' && (
             <ModelsContent
@@ -649,16 +642,6 @@ function CommandResultModal({
           )}
           {payload?.kind === 'cost' && <CostContent data={payload.data as CostCommandData} />}
           {payload?.kind === 'status' && <StatusContent data={payload.data as StatusCommandData} />}
-        </div>
-
-        <div className="flex shrink-0 flex-col gap-3 border-t border-border/70 bg-muted/20 px-4 py-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex items-center gap-2">
-            <Gauge className="h-3.5 w-3.5" />
-            {t('chat:misc.escClosesModal')}
-          </div>
-          <Button type="button" variant="outline" size="sm" onClick={onClose} className="rounded-xl">
-            {t('chat:misc.close')}
-          </Button>
         </div>
       </DialogContent>
     </Dialog>

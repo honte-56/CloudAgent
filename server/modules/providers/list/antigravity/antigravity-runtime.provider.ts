@@ -34,6 +34,7 @@ import {
 } from '@/shared/index.js';
 
 const PROVIDER = 'antigravity';
+const MCP_ELICITATION_TOOL_NAME = 'McpElicitation';
 const MAX_REMEMBERED_APPROVAL_SESSIONS = 500;
 const ABORT_SETTLE_GRACE_MS = 3_000;
 
@@ -87,7 +88,186 @@ type TrackedToolCallState = {
   content?: unknown;
   locations?: unknown;
   status?: string;
+  userAnswers?: Record<string, string>;
 };
+
+type ParsedElicitationChoice = {
+  value: string;
+  label: string;
+};
+
+type ParsedQuestionField = {
+  key: string;
+  otherKey?: string;
+  question: string;
+  multiSelect: boolean;
+  custom: boolean;
+  choices: ParsedElicitationChoice[];
+};
+
+function readElicitationChoices(schema: AnyRecord): ParsedElicitationChoice[] | null {
+  if (Array.isArray(schema.enum)) {
+    const names = Array.isArray(schema.enumNames) ? schema.enumNames : [];
+    return schema.enum.map((value, index) => ({
+      value: String(value),
+      label: String(names[index] ?? value),
+    }));
+  }
+  const alternatives = Array.isArray(schema.oneOf)
+    ? schema.oneOf
+    : Array.isArray(schema.anyOf)
+      ? schema.anyOf
+      : null;
+  if (alternatives && alternatives.length > 0) {
+    const mapped: ParsedElicitationChoice[] = [];
+    for (const rawEntry of alternatives) {
+      const entry = readObjectRecord(rawEntry);
+      if (!entry || !('const' in entry)) {
+        return null;
+      }
+      mapped.push({
+        value: String(entry.const),
+        label: String(entry.title ?? entry.const),
+      });
+    }
+    return mapped;
+  }
+  return null;
+}
+
+/**
+ * Detects `agy acp`'s `ask_question` form schema (`q1` / `q1_other`, `q2` / `q2_other`, ...)
+ * so CloudCLI can render the native `AskUserQuestionPanel` selector instead of a raw schema form.
+ */
+function parseQuestionElicitationFields(params: AnyRecord): ParsedQuestionField[] | null {
+  const mode = readOptionalString(params.mode) ?? 'form';
+  if (mode !== 'form') {
+    return null;
+  }
+  const requestedSchema = readObjectRecord(params.requestedSchema);
+  const properties = readObjectRecord(requestedSchema?.properties);
+  if (!properties) {
+    return null;
+  }
+  const keys = Object.keys(properties);
+  if (keys.length === 0 || !keys.every((key) => /^q\d+(_other)?$/.test(key))) {
+    return null;
+  }
+
+  const fields: ParsedQuestionField[] = [];
+  for (const key of keys) {
+    if (!/^q\d+$/.test(key)) {
+      continue;
+    }
+    const propSchema = readObjectRecord(properties[key]);
+    if (!propSchema) {
+      return null;
+    }
+    const multiSelect = readOptionalString(propSchema.type) === 'array';
+    const choiceSource = multiSelect ? readObjectRecord(propSchema.items) : propSchema;
+    const choices = choiceSource ? readElicitationChoices(choiceSource) : null;
+    if (!choices || choices.length === 0) {
+      return null;
+    }
+    const otherKey = `${key}_other`;
+    const hasOther = Object.prototype.hasOwnProperty.call(properties, otherKey);
+    fields.push({
+      key,
+      ...(hasOther ? { otherKey } : {}),
+      question: readOptionalString(propSchema.title) ?? readOptionalString(propSchema.description) ?? key,
+      multiSelect,
+      custom: hasOther,
+      choices,
+    });
+  }
+
+  return fields.length > 0 ? fields : null;
+}
+
+function buildQuestionElicitationReply(
+  decision: ProviderPermissionDecision,
+  fields: ParsedQuestionField[],
+): { result: AnyRecord; transcriptAnswers: Record<string, string> | null } {
+  if (!decision.allow) {
+    return { result: { action: 'decline' }, transcriptAnswers: null };
+  }
+
+  const updated = readObjectRecord(decision.updatedInput);
+  const rawAnswers = updated?.answers;
+  const content: Record<string, string | string[]> = {};
+  const transcriptAnswers: Record<string, string> = {};
+
+  fields.forEach((field, index) => {
+    let pickedLabels: string[] = [];
+    if (Array.isArray(rawAnswers)) {
+      const entry = rawAnswers[index];
+      if (Array.isArray(entry)) {
+        pickedLabels = entry.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+      } else if (typeof entry === 'string' && entry.trim()) {
+        pickedLabels = [entry.trim()];
+      }
+    } else if (rawAnswers && typeof rawAnswers === 'object') {
+      const raw = (rawAnswers as AnyRecord)[field.question];
+      if (typeof raw === 'string' && raw.trim()) {
+        pickedLabels = field.choices.some((choice) => choice.label === raw)
+          ? [raw]
+          : raw.split(', ').map((part) => part.trim()).filter(Boolean);
+      }
+    }
+
+    const optionValues: string[] = [];
+    const otherValues: string[] = [];
+    for (const picked of pickedLabels) {
+      const matched = field.choices.find((choice) => choice.label === picked || choice.value === picked);
+      if (matched) {
+        optionValues.push(matched.value);
+      } else {
+        otherValues.push(picked);
+      }
+    }
+
+    if (field.multiSelect) {
+      content[field.key] = optionValues;
+    } else if (optionValues.length > 0) {
+      content[field.key] = optionValues[0];
+    }
+
+    if (field.otherKey && otherValues.length > 0) {
+      content[field.otherKey] = otherValues.join(', ');
+    }
+
+    if (pickedLabels.length > 0) {
+      transcriptAnswers[field.question] = pickedLabels.join(', ');
+    }
+  });
+
+  return {
+    result: { action: 'accept', content },
+    transcriptAnswers: Object.keys(transcriptAnswers).length > 0 ? transcriptAnswers : null,
+  };
+}
+
+function toGenericElicitationResult(decision: ProviderPermissionDecision, mode: string): AnyRecord {
+  if (!decision.allow) {
+    return { action: 'decline' };
+  }
+  if (mode === 'url') {
+    return { action: 'accept' };
+  }
+  const updated = readObjectRecord(decision.updatedInput);
+  const rawContent = readObjectRecord(updated?.content);
+  const fields: Record<string, string | number | boolean | string[]> = {};
+  if (rawContent) {
+    for (const [key, value] of Object.entries(rawContent)) {
+      const isPrimitive = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+      const isStringList = Array.isArray(value) && value.every((item) => typeof item === 'string');
+      if (isPrimitive || isStringList) {
+        fields[key] = value as string | number | boolean | string[];
+      }
+    }
+  }
+  return { action: 'accept', content: fields };
+}
 
 const notificationEvent = createNotificationEvent as (event: AnyRecord) => unknown;
 const reportRunStopped = notifyRunStopped as (input: AnyRecord) => void;
@@ -304,6 +484,7 @@ export function createAntigravityRuntime(
     const notify = (event: AnyRecord) => notifyUserIfEnabled({ userId, event: notificationEvent(event) });
     const turnPromptIds = new Set<string>();
 
+    const turnNonce = randomUUID().slice(0, 8);
     let activeModel = typeof options.model === 'string' && options.model ? options.model : undefined;
     let replayingLoad = false;
     let textBlockIndex = 0;
@@ -311,13 +492,14 @@ export function createAntigravityRuntime(
     let currentText = '';
     let currentThought = '';
     let planCounter = 0;
+    let pendingQuestionAnswers: Record<string, string> | null = null;
     const toolCalls = new Map<string, TrackedToolCallState>();
 
     const flushTextBlock = () => {
       if (!currentText) {
         return;
       }
-      const messageKey = `antigravity:text:${turnSessionId()}:${textBlockIndex}`;
+      const messageKey = `antigravity:live:${turnNonce}:text:${textBlockIndex}`;
       send(createNormalizedMessage({
         id: messageKey,
         messageKey,
@@ -359,7 +541,7 @@ export function createAntigravityRuntime(
           return;
         }
         currentThought += chunk;
-        const messageKey = `antigravity:thought:${sessionId}:${thoughtBlockIndex}`;
+        const messageKey = `antigravity:live:${turnNonce}:thought:${thoughtBlockIndex}`;
         send(createNormalizedMessage({
           id: messageKey,
           messageKey,
@@ -380,7 +562,7 @@ export function createAntigravityRuntime(
           return;
         }
         currentText += chunk;
-        const messageKey = `antigravity:text:${sessionId}:${textBlockIndex}`;
+        const messageKey = `antigravity:live:${turnNonce}:text:${textBlockIndex}`;
         send(createNormalizedMessage({
           id: messageKey,
           messageKey,
@@ -402,8 +584,19 @@ export function createAntigravityRuntime(
         if (todos.length === 0) {
           return;
         }
+        const serializedTodos = JSON.stringify(todos);
+        const alreadyTrackedByToolCall = Array.from(toolCalls.values()).some((entry) => {
+          if (readOptionalString(entry.name)?.toLowerCase() !== 'update_steps') {
+            return false;
+          }
+          const normalized = normalizeAntigravityToolCall(entry);
+          return JSON.stringify(normalized.toolInput.todos ?? []) === serializedTodos;
+        });
+        if (alreadyTrackedByToolCall) {
+          return;
+        }
         planCounter += 1;
-        const planId = `antigravity:plan:${sessionId}:${planCounter}`;
+        const planId = `antigravity:live:${turnNonce}:plan:${planCounter}`;
         send(createNormalizedMessage({
           id: planId,
           messageKey: planId,
@@ -442,10 +635,20 @@ export function createAntigravityRuntime(
           content: update.content !== undefined ? update.content : previous.content,
           locations: update.locations !== undefined ? update.locations : previous.locations,
           status: readOptionalString(update.status) ?? previous.status ?? 'pending',
+          userAnswers: previous.userAnswers,
         };
-        toolCalls.set(toolCallId, next);
 
         const canonical = normalizeAntigravityToolCall(next);
+        if (canonical.toolName === 'AskUserQuestion' && !next.userAnswers && pendingQuestionAnswers) {
+          next.userAnswers = pendingQuestionAnswers;
+          pendingQuestionAnswers = null;
+        }
+        toolCalls.set(toolCallId, next);
+
+        const effectiveToolInput =
+          canonical.toolName === 'AskUserQuestion' && next.userAnswers && !canonical.toolInput.answers
+            ? { ...canonical.toolInput, answers: next.userAnswers }
+            : canonical.toolInput;
         const terminal = next.status === 'completed' || next.status === 'failed';
         send(createNormalizedMessage({
           id: toolCallId,
@@ -454,7 +657,7 @@ export function createAntigravityRuntime(
           provider: PROVIDER,
           kind: 'tool_use',
           toolName: canonical.toolName,
-          toolInput: canonical.toolInput,
+          toolInput: effectiveToolInput,
           toolId: toolCallId,
           status: terminal ? next.status : 'in_progress',
         }));
@@ -599,6 +802,152 @@ export function createAntigravityRuntime(
       });
     };
 
+    const handleElicitationRequest = (params: AnyRecord, reply: (result: AnyRecord) => void) => {
+      if (turn.aborted) {
+        reply({ action: 'cancel' });
+        return;
+      }
+      if (options.unattended) {
+        reply({ action: 'decline' });
+        return;
+      }
+
+      const requestId = randomUUID();
+      const mode = readOptionalString(params.mode) ?? 'form';
+      const questionFields = parseQuestionElicitationFields(params);
+      const isQuestionPrompt = questionFields !== null;
+      const toolName = isQuestionPrompt ? 'AskUserQuestion' : MCP_ELICITATION_TOOL_NAME;
+      const promptInput = isQuestionPrompt
+        ? {
+            questions: questionFields.map((field) => ({
+              question: field.question,
+              options: field.choices.map((choice) => ({ label: choice.label })),
+              multiSelect: field.multiSelect,
+              custom: field.custom,
+            })),
+          }
+        : {
+            serverName: readOptionalString(params.serverName) ?? 'Antigravity',
+            message: readOptionalString(params.message) ?? '',
+            mode,
+            requestedSchema: readObjectRecord(params.requestedSchema) ?? undefined,
+            url: readOptionalString(params.url),
+            elicitationId: readOptionalString(params.elicitationId),
+            title: readOptionalString(params.title),
+            displayName: readOptionalString(params.displayName),
+            description: readOptionalString(params.description),
+          };
+      const promptContext: AnyRecord = isQuestionPrompt ? { answerFormat: 'label-lists' } : {};
+
+      let rpcReplied = false;
+      const sendRpcReply = (payload: AnyRecord) => {
+        if (rpcReplied) {
+          return;
+        }
+        rpcReplied = true;
+        reply(payload);
+      };
+
+      const applyTranscriptQuestionAnswers = (transcriptAnswers: Record<string, string>) => {
+        const sessionId = turnSessionId();
+        const matchingCall = Array.from(toolCalls.values())
+          .reverse()
+          .find((entry) => {
+            if (entry.status === 'completed' || entry.status === 'failed') {
+              return false;
+            }
+            return normalizeAntigravityToolCall(entry).toolName === 'AskUserQuestion';
+          });
+        if (!matchingCall) {
+          pendingQuestionAnswers = transcriptAnswers;
+          return;
+        }
+        matchingCall.userAnswers = transcriptAnswers;
+        const canonical = normalizeAntigravityToolCall(matchingCall);
+        send(createNormalizedMessage({
+          id: matchingCall.id,
+          messageKey: matchingCall.id,
+          sessionId,
+          provider: PROVIDER,
+          kind: 'tool_use',
+          toolName: canonical.toolName,
+          toolInput: { ...canonical.toolInput, answers: transcriptAnswers },
+          toolId: matchingCall.id,
+          status: 'in_progress',
+        }));
+      };
+
+      const pending: PendingAntigravityPrompt = {
+        requestId,
+        sessionId: appSessionId ?? turn.acpSessionId,
+        toolName,
+        input: promptInput,
+        context: promptContext,
+        receivedAt: new Date(),
+        answer: (decision) => {
+          if (pendingPrompts.get(requestId) !== pending) {
+            return;
+          }
+          pending.settle();
+          if (questionFields) {
+            const { result, transcriptAnswers } = buildQuestionElicitationReply(decision, questionFields);
+            if (transcriptAnswers) {
+              applyTranscriptQuestionAnswers(transcriptAnswers);
+            }
+            sendRpcReply(result);
+            return;
+          }
+          sendRpcReply(toGenericElicitationResult(decision, mode));
+        },
+        settle: (reason) => {
+          if (pendingPrompts.get(requestId) !== pending) {
+            return;
+          }
+          if (pending.timer) {
+            clearTimeout(pending.timer);
+          }
+          pendingPrompts.delete(requestId);
+          turnPromptIds.delete(requestId);
+          if (reason) {
+            sendRpcReply({ action: 'cancel' });
+          }
+          send(createNormalizedMessage({
+            kind: reason ? 'permission_cancelled' : 'permission_resolved',
+            requestId,
+            ...(reason ? { reason } : {}),
+            sessionId: turnSessionId(),
+            provider: PROVIDER,
+          }));
+        },
+      };
+
+      pendingPrompts.set(requestId, pending);
+      turnPromptIds.add(requestId);
+
+      send(createNormalizedMessage({
+        kind: 'permission_request',
+        requestId,
+        toolName: pending.toolName,
+        input: pending.input,
+        context: pending.context,
+        sessionId: turnSessionId(),
+        provider: PROVIDER,
+      }));
+
+      notify({
+        provider: PROVIDER,
+        sessionId: turnSessionId(),
+        kind: 'action_required',
+        code: isQuestionPrompt ? 'permission.required' : 'agent.notification',
+        meta: isQuestionPrompt
+          ? { toolName: pending.toolName, sessionName: options.sessionSummary }
+          : { message: readOptionalString(params.message) ?? 'Antigravity requires your input.', sessionName: options.sessionSummary },
+        severity: 'warning',
+        requiresUserAction: true,
+        dedupeKey: `antigravity:elicitation:${turnSessionId()}:${requestId}`,
+      });
+    };
+
     let stopReason = 'end_turn';
     let turnError: Error | null = null;
 
@@ -629,6 +978,10 @@ export function createAntigravityRuntime(
         onRequest: (method, params, reply) => {
           if (method === 'session/request_permission') {
             handlePermissionRequest(params, reply);
+            return true;
+          }
+          if (method === 'elicitation/create') {
+            handleElicitationRequest(params, reply);
             return true;
           }
           return false;

@@ -219,6 +219,51 @@ export function formatAntigravityToolOutput(rawOutput: unknown, content?: unknow
   return '';
 }
 
+function extractAskQuestionAnswers(rawOutput: unknown, content: unknown): Record<string, string> | null {
+  const candidate = safeParseJsonObject(rawOutput)
+    ?? (() => {
+      const formatted = formatAntigravityToolOutput(undefined, content);
+      return formatted ? safeParseJsonObject(formatted) : null;
+    })();
+  if (!candidate) {
+    return null;
+  }
+
+  const answers: Record<string, string> = {};
+  const rawAnswers = candidate.answers;
+  if (Array.isArray(rawAnswers)) {
+    for (const item of rawAnswers) {
+      const record = readObjectRecord(item);
+      const question = readOptionalString(record?.question);
+      if (!question) {
+        continue;
+      }
+      const answerValue = record?.answer ?? record?.selected ?? record?.values;
+      if (typeof answerValue === 'string' && answerValue.trim()) {
+        answers[question] = answerValue.trim();
+      } else if (Array.isArray(answerValue)) {
+        const joined = answerValue.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).join(', ');
+        if (joined) {
+          answers[question] = joined;
+        }
+      }
+    }
+  } else if (rawAnswers && typeof rawAnswers === 'object') {
+    for (const [question, value] of Object.entries(rawAnswers as AnyRecord)) {
+      if (typeof value === 'string' && value.trim()) {
+        answers[question] = value.trim();
+      } else if (Array.isArray(value)) {
+        const joined = value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).join(', ');
+        if (joined) {
+          answers[question] = joined;
+        }
+      }
+    }
+  }
+
+  return Object.keys(answers).length > 0 ? answers : null;
+}
+
 /**
  * Normalizes Antigravity ACP and transcript tool calls onto CloudAgent's
  * canonical tool cards (`Read`, `Edit`, `Write`, `Bash`, `WebSearch`,
@@ -231,6 +276,7 @@ export function normalizeAntigravityToolCall(call: {
   title?: unknown;
   kind?: unknown;
   rawInput?: unknown;
+  rawOutput?: unknown;
   content?: unknown;
   locations?: unknown;
 }): CanonicalToolCall {
@@ -361,9 +407,15 @@ export function normalizeAntigravityToolCall(call: {
         multiSelect: record.is_multi_select === true || record.multiSelect === true,
       };
     });
+    const parsedAnswers = extractAskQuestionAnswers(call.rawOutput, call.content);
+    const inputAnswers = readObjectRecord(input.answers);
+    const answers = parsedAnswers ?? (inputAnswers ? (inputAnswers as Record<string, string>) : null);
     return {
       toolName: 'AskUserQuestion',
-      toolInput: { questions },
+      toolInput: {
+        questions,
+        ...(answers && Object.keys(answers).length > 0 ? { answers } : {}),
+      },
     };
   }
 

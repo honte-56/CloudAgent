@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, it, vi } from 'vitest';
 
+import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
 import PlanUsageSection from '@/modules/chat/modals/PlanUsageSection';
 
 const planUsage = vi.fn();
@@ -107,13 +108,20 @@ it('shows a query timeout instead of a blank section or fabricated zero', async 
 
 
 it('keeps the previous result on reopening and spins the refresh icon until the new result arrives', async () => {
+  const resetIso = new Date(Date.now() + 2 * 3_600_000).toISOString();
+  const expectedResetTime = new Intl.DateTimeFormat(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(Date.parse(resetIso));
   const usage = (percent: number) => ({ provider: 'claude', status: 'ok',
-    windows: [{ id: 'five_hour', usedPercent: percent, resetsAt: '2026-11-02T16:05:00Z' }],
+    windows: [{ id: 'five_hour', usedPercent: percent, resetsAt: resetIso }],
     source: 'cli', fetchedAt: new Date().toISOString() });
   planUsage.mockImplementation(async () => respond(usage(73)));
   const first = render(<PlanUsageSection provider="claude" />);
   await waitFor(() => assert.equal(screen.getByRole('progressbar').getAttribute('aria-valuenow'), '73'));
-  assert.ok(screen.getByText('00:05 UTC+8'));
+  assert.ok(screen.getByText(expectedResetTime));
+  assert.equal(screen.queryByText(/UTC\+8/), null);
   assert.ok(screen.getByText('planUsage.updatedFromCli:{"duration":"planUsage.justNow"}'));
   first.unmount();
   let finish!: (response: Response) => void;
@@ -177,4 +185,82 @@ it('renders Antigravity quota windows with used percentages and Antigravity sour
   assert.ok(screen.getByText('planUsage.windows.gemini_five_hour'));
   assert.ok(screen.getByText('planUsage.windows.third_party_weekly'));
   assert.ok(screen.getByText(/planUsage\.updatedFromAntigravityCli/));
+});
+
+it('applies a minimum dot width for tiny non-zero percentages without filling 0%', async () => {
+  planUsage.mockResolvedValue(respond({
+    provider: 'antigravity',
+    status: 'ok',
+    planName: 'Google AI Ultra',
+    windows: [
+      { id: 'third_party_five_hour', windowMinutes: 300, usedPercent: 1, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+      { id: 'gemini_weekly', windowMinutes: 10080, usedPercent: 0, resetsAt: new Date(Date.now() + 7 * 86_400_000).toISOString() },
+    ],
+    credits: null,
+    source: 'cli',
+    fetchedAt: new Date().toISOString(),
+  }));
+
+  render(<PlanUsageSection provider="antigravity" />);
+
+  const bars = await waitFor(() => {
+    const found = screen.getAllByRole('progressbar');
+    assert.equal(found.length, 2);
+    assert.equal(found[0].getAttribute('aria-valuenow'), '1');
+    assert.equal(found[1].getAttribute('aria-valuenow'), '0');
+    return found;
+  });
+  const tinyFill = bars[0].firstElementChild as HTMLElement;
+  const zeroFill = bars[1].firstElementChild as HTMLElement;
+  assert.ok(tinyFill.className.includes('min-w-2'));
+  assert.equal(zeroFill.className.includes('min-w-2'), false);
+  assert.equal(zeroFill.style.width, '0%');
+});
+
+it('renders cost modal with plan usage first, compact session tokens at bottom, and no redundant footer', async () => {
+  planUsage.mockResolvedValue(respond({
+    provider: 'antigravity',
+    status: 'ok',
+    planName: 'Google AI Ultra',
+    windows: [
+      { id: 'gemini_five_hour', windowMinutes: 300, usedPercent: 11, resetsAt: new Date(Date.now() + 8 * 60_000).toISOString() },
+    ],
+    credits: null,
+    source: 'cli',
+    fetchedAt: new Date().toISOString(),
+  }));
+
+  render(
+    <CommandResultModal
+      payload={{
+        kind: 'cost',
+        data: {
+          provider: 'antigravity',
+          model: 'gemini-4-carbon',
+          tokenUsage: { used: 28358, total: 0 },
+          tokenBreakdown: { input: 24922, output: 3436 },
+        },
+      }}
+      onClose={() => {}}
+      providerModelCatalog={{}}
+      providerModelActions={{ create: async () => {}, update: async () => {}, remove: async () => {}, setCustomModelsOnly: async () => {} }}
+      activeProvider="antigravity"
+      activeProviderModel="gemini-4-carbon"
+      currentSessionId="s1"
+      onSelectProviderModel={async () => ({ scope: 'session', model: 'gemini-4-carbon' })}
+    />,
+  );
+
+  const planHeading = await waitFor(() => screen.getByText('planUsage.title'));
+  const sessionTokensLabel = screen.getByText('cost.sessionTokens');
+  assert.equal(
+    Boolean(planHeading.compareDocumentPosition(sessionTokensLabel) & Node.DOCUMENT_POSITION_FOLLOWING),
+    true,
+  );
+  assert.ok(screen.getByText('28,358'));
+  assert.ok(screen.getByText('(cost.breakdownSummary:{"input":"24,922","output":"3,436"})'));
+  assert.ok(screen.getByText('Antigravity'));
+  assert.ok(screen.getByText('gemini-4-carbon'));
+  assert.equal(screen.queryByText('chat:misc.escClosesModal'), null);
+  assert.equal(screen.queryByText('chat:misc.close'), null);
 });

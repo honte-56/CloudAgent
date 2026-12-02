@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import type { NormalizedMessage } from '@/shared/types';
-import { matchPersistedUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
+import {
+  matchPersistedAntigravityRows,
+  matchPersistedUserEchoes,
+} from '@/modules/chat/utils/sessionMessageReconciliation';
 
 // Assert the visible remainder as well as the store's matching contract.
 function removeOptimisticUserEchoes(server: NormalizedMessage[], live: NormalizedMessage[]) {
@@ -104,4 +107,121 @@ test('a replacement echo survives a kept turn that repeats its text', () => {
   // keep, so it retires the echo.
   const persisted = [...kept, userRow('persisted', 'continue', '2026-01-01T00:00:25.000Z')];
   assert.deepEqual(removeOptimisticUserEchoes(persisted, [echo]), []);
+});
+
+test('retires live Antigravity thinking, tool calls, tool results, and replies once persisted step rows arrive while keeping newer live turns', () => {
+  const server: NormalizedMessage[] = [
+    {
+      id: 'antigravity:s1:step:1:thinking',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:01.000Z',
+      provider: 'antigravity',
+      kind: 'thinking',
+      content: 'Inspecting GEMINI.md rules first.',
+    },
+    {
+      id: 'antigravity:s1:step:1:text',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:01.000Z',
+      provider: 'antigravity',
+      kind: 'text',
+      role: 'assistant',
+      content: 'Writing the English version now.',
+    },
+    {
+      id: 'antigravity:s1:step:1:tool:0',
+      messageKey: 'antigravity:s1:step:1:tool:0',
+      toolId: 'antigravity:s1:step:1:tool:0',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:01.000Z',
+      provider: 'antigravity',
+      kind: 'tool_use',
+      toolName: 'Write',
+      toolInput: { file_path: '/home/user/.gemini/GEMINI.md', content: '# Rules' },
+    },
+    {
+      id: 'antigravity:s1:step:1:tool:0:result',
+      toolId: 'antigravity:s1:step:1:tool:0',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:02.000Z',
+      provider: 'antigravity',
+      kind: 'tool_result',
+      content: 'Wrote file',
+    },
+    {
+      id: 'antigravity:s1:step:3:text',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:04.000Z',
+      provider: 'antigravity',
+      kind: 'text',
+      role: 'assistant',
+      content: 'Updated GEMINI.md.',
+    },
+  ];
+
+  const liveTurn1AndTurn2: NormalizedMessage[] = [
+    {
+      id: 'antigravity:live:turn1:thought:0',
+      messageKey: 'antigravity:live:turn1:thought:0',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:01.100Z',
+      provider: 'antigravity',
+      kind: 'thinking',
+      content: 'Inspecting GEMINI.md rules first.',
+    },
+    {
+      id: 'antigravity:live:turn1:text:0',
+      messageKey: 'antigravity:live:turn1:text:0',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:01.200Z',
+      provider: 'antigravity',
+      kind: 'text',
+      role: 'assistant',
+      content: 'Writing the English version now.',
+    },
+    {
+      id: 'call_write_1',
+      messageKey: 'call_write_1',
+      toolId: 'call_write_1',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:01.300Z',
+      provider: 'antigravity',
+      kind: 'tool_use',
+      toolName: 'Write',
+      toolInput: { file_path: '/home/user/.gemini/GEMINI.md', content: '# Rules' },
+    },
+    {
+      id: 'call_write_1:result',
+      toolId: 'call_write_1',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:02.100Z',
+      provider: 'antigravity',
+      kind: 'tool_result',
+      content: 'Wrote file',
+    },
+    {
+      id: 'antigravity:live:turn1:text:1',
+      messageKey: 'antigravity:live:turn1:text:1',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:04.100Z',
+      provider: 'antigravity',
+      kind: 'text',
+      role: 'assistant',
+      content: 'Updated GEMINI.md.',
+    },
+    {
+      id: 'antigravity:live:turn2:text:0',
+      messageKey: 'antigravity:live:turn2:text:0',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:10.000Z',
+      provider: 'antigravity',
+      kind: 'stream_delta',
+      role: 'assistant',
+      content: 'Starting turn 2...',
+    },
+  ];
+
+  const matches = matchPersistedAntigravityRows(server, liveTurn1AndTurn2);
+  const remaining = liveTurn1AndTurn2.filter((row) => !matches.has(row));
+  assert.deepEqual(remaining.map((row) => row.id), ['antigravity:live:turn2:text:0']);
 });

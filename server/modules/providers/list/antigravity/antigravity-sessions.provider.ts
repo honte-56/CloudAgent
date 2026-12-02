@@ -240,6 +240,24 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
         }));
       }
 
+      // Emit assistant text before tool calls to match the model's actual
+      // `thinking -> text -> tool_calls` turn order during live streaming.
+      const responseText = readOptionalString(step.response)
+        ?? readOptionalString(step.content)
+        ?? '';
+      if (responseText) {
+        messages.push(createNormalizedMessage({
+          id: `antigravity:${sessionId}:step:${stepIndex}:text`,
+          sessionId,
+          timestamp,
+          provider: PROVIDER,
+          kind: 'text',
+          role: 'assistant',
+          content: responseText,
+          ...(model ? { model } : {}),
+        }));
+      }
+
       const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
       toolCalls.forEach((rawCall, index) => {
         const call = readObjectRecord(rawCall);
@@ -264,22 +282,6 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
           toolId,
         }));
       });
-
-      const responseText = readOptionalString(step.response)
-        ?? readOptionalString(step.content)
-        ?? '';
-      if (responseText) {
-        messages.push(createNormalizedMessage({
-          id: `antigravity:${sessionId}:step:${stepIndex}:text`,
-          sessionId,
-          timestamp,
-          provider: PROVIDER,
-          kind: 'text',
-          role: 'assistant',
-          content: responseText,
-          ...(model ? { model } : {}),
-        }));
-      }
       continue;
     }
   }

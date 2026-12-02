@@ -338,5 +338,84 @@
     "customModelsOnlyHint": "在所有模型選擇器中隱藏 {{provider}} 的內建模型，並將您的第一個模型設為預設模型。在您新增模型之前，內建模型仍會顯示。",
     "builtInModelsHidden": "開啟「僅使用我的模型」時，這些模型不會出現在模型選擇器中。",
     "customModelsOnlyFailed": "無法變更此設定。"
+  },
+  "misc": {
+    "closeModal": "關閉視窗",
+    "showTokenUsage": "查看用量概覽",
+    "fallbackCommands": {
+      "models": "瀏覽目前服務商可用的模型。",
+      "cost": "查看帳號方案額度與目前工作階段用量。",
+      "status": "檢查執行階段、版本、服務商與環境狀態。",
+      "memory": "開啟專案的 CLAUDE.md 記憶檔案。",
+      "config": "開啟設定與組態。",
+      "help": "查看命令文件與語法說明。"
+    },
+    "modalMeta": {
+      "helpEyebrow": "命令中心",
+      "helpTitle": "說明與快捷命令",
+      "helpSubtitle": "無需離開對話即可搜尋內建命令、語法格式與用法。",
+      "modelsEyebrow": "模型選擇",
+      "modelsTitle": "選擇模型",
+      "modelsSubtitle": "選擇目前服務商要使用的模型。",
+      "costEyebrow": "用量與配額",
+      "costTitle": "用量概覽",
+      "costSubtitle": "帳號方案額度與目前工作階段 Token 統計。",
+      "statusEyebrow": "執行狀態",
+      "statusTitle": "系統狀態",
+      "statusSubtitle": "集中查看版本、服務商、執行階段與環境資訊。",
+      "commandResult": "命令結果"
+    },
+    "escClosesModal": "按 Esc 關閉視窗。",
+    "close": "關閉"
+  },
+  "cost": {
+    "provider": "服務商",
+    "model": "模型",
+    "sessionTokens": "目前工作階段 Token",
+    "breakdownSummary": "輸入 {{input}} · 輸出 {{output}}",
+    "unknown": "未知"
+  },
+  "planUsage": {
+    "title": "方案用量",
+    "plan": "{{name}} 方案",
+    "refresh": "重新整理方案用量",
+    "loading": "正在載入方案用量…",
+    "loadFailed": "無法載入方案用量。",
+    "windows": {
+      "five_hour": "5 小時額度",
+      "weekly": "每週額度",
+      "weekly_opus": "每週額度 (Opus)",
+      "weekly_sonnet": "每週額度 (Sonnet)",
+      "gemini_five_hour": "Gemini 5 小時額度",
+      "gemini_weekly": "Gemini 每週額度",
+      "third_party_five_hour": "第三方模型 5 小時額度",
+      "third_party_weekly": "第三方模型每週額度",
+      "generic": "{{hours}} 小時額度",
+      "unknown": "用量額度"
+    },
+    "duration": {
+      "minutes": "{{count}} 分鐘",
+      "hours": "{{count}} 小時",
+      "days": "{{count}} 天"
+    },
+    "resetsIn": "{{duration}}後重置",
+    "windowReset": "額度視窗已重置",
+    "credits": "點數餘額：{{balance}}",
+    "creditsUnlimited": "點數：不限量",
+    "updatedFromCodexCli": "透過 Codex 查詢，{{duration}}",
+    "updatedFromAntigravityCli": "透過 Antigravity 查詢，{{duration}}",
+    "cachedFallback": "即時查詢失敗，目前顯示最近工作階段紀錄的舊資料。可再次重新整理。",
+    "updatedFromCli": "透過 Claude Code 查詢，{{duration}}",
+    "justNow": "剛剛",
+    "ago": "{{duration}}前",
+    "updatedLive": "剛剛更新",
+    "updatedFromSession": "來自最近一次 Codex 工作階段，{{duration}}",
+    "status": {
+      "timeout": "用量查詢逾時，請重試。",
+      "unauthenticated": "伺服器上未找到訂閱登入資訊。",
+      "token-expired": "登入已過期，請在終端機執行一次對應的 CLI 以重新整理。",
+      "unsupported": "暫無方案用量資料。",
+      "error": "無法載入方案用量。"
+    }
   }
 }

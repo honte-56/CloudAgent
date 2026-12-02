@@ -465,3 +465,73 @@ test('native queue supports multiple entries, cancellation, sendNow steering, an
   assert.ok(frames.some((frame) => frame.kind === 'text' && frame.role === 'assistant' && frame.content === 'Echo:[ECHO_PROMPT] follow-up after steer'));
   assert.equal(frames.filter((frame) => frame.kind === 'complete').length, 1);
 });
+
+test('advertises elicitation form support and bridges ask_question elicitation/create onto AskUserQuestion', async () => {
+  const logFile = nextLogFile();
+  const { frames, writer } = collectFrames();
+
+  const running = antigravityRuntime.run(
+    '[ASK_QUESTION_ELICITATION]',
+    {
+      sessionId: 'app-question-session',
+      cwd: projectDir,
+      permissionMode: 'bypassPermissions',
+      environment: { ...process.env, FAKE_AGY_LOG_FILE: logFile },
+    },
+    writer,
+    makeContext(),
+  );
+
+  let pendingList = antigravityRuntime.permissions.listPending('app-question-session');
+  for (let i = 0; i < 60 && pendingList.length === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    pendingList = antigravityRuntime.permissions.listPending('app-question-session');
+  }
+
+  assert.equal(pendingList.length, 1);
+  assert.equal(pendingList[0].toolName, 'AskUserQuestion');
+  assert.deepEqual(pendingList[0].context, { answerFormat: 'label-lists' });
+  assert.deepEqual(pendingList[0].input, {
+    questions: [
+      {
+        question: 'Pick a layout',
+        options: [{ label: 'Compact' }, { label: 'Detailed' }],
+        multiSelect: false,
+        custom: true,
+      },
+      {
+        question: 'Pick extras',
+        options: [{ label: 'Quota' }, { label: 'Tokens' }],
+        multiSelect: true,
+        custom: true,
+      },
+    ],
+  });
+
+  antigravityRuntime.permissions.resolve(pendingList[0].requestId, {
+    allow: true,
+    updatedInput: {
+      answers: [['Compact'], ['Quota', 'Custom note']],
+    },
+  });
+
+  await running;
+
+  const rpcCalls = await readRpcLog(logFile);
+  const initCall = rpcCalls.find((entry) => entry.method === 'initialize');
+  assert.deepEqual(initCall?.params?.clientCapabilities?.elicitation, { form: true });
+
+  const finalText = frames.find((frame) => frame.kind === 'text' && frame.role === 'assistant')?.content ?? '';
+  assert.equal(
+    finalText,
+    'elicited={"action":"accept","content":{"q1":"Compact","q2":["Quota"],"q2_other":"Custom note"}}',
+  );
+
+  const completedQuestionCard = frames
+    .filter((frame) => frame.kind === 'tool_use' && frame.toolName === 'AskUserQuestion')
+    .at(-1);
+  assert.deepEqual(completedQuestionCard?.toolInput?.answers, {
+    'Pick a layout': 'Compact',
+    'Pick extras': 'Quota, Custom note',
+  });
+});

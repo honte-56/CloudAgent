@@ -23,7 +23,10 @@ import { api } from '@/shared/api';
 import { stripRuntimeInstructions } from '@/shared/utils';
 import type { NormalizedMessage, SessionMessagesRequestOptions } from '@/shared/types';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
-import { matchPersistedUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
+import {
+  matchPersistedAntigravityRows,
+  matchPersistedUserEchoes,
+} from '@/modules/chat/utils/sessionMessageReconciliation';
 import {
   mergeLatestServerPage,
   mergeOlderServerPage,
@@ -220,6 +223,7 @@ function reconcileLiveWithServer(slot: SessionSlot): void {
   const echoMatches = new Map([
     ...matchPersistedUserEchoes(server, candidates),
     ...matchKeylessAssistantEchoes(server, candidates),
+    ...matchPersistedAntigravityRows(server, candidates),
   ]);
   const persistedAs = candidates.map((row): string | undefined => {
     const identity = timelineIdentity(row);
@@ -229,7 +233,7 @@ function reconcileLiveWithServer(slot: SessionSlot): void {
       return liveTextIsAhead(row, persisted) ? undefined : identity;
     }
     const echo = echoMatches.get(row);
-    if (echo) return timelineIdentity(echo);
+    if (echo) return liveTextIsAhead(row, echo) ? undefined : timelineIdentity(echo);
     return row.kind === 'tool_result' && row.toolId ? callIdentityByResultToolId.get(row.toolId) : undefined;
   });
 

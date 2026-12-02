@@ -251,6 +251,11 @@ export const chatRunRegistry = {
       },
       decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
     });
+    if (existing) {
+      for (const subscriber of existing.writer.listOpenConnections()) {
+        run.writer.updateWebSocket(subscriber);
+      }
+    }
 
     runs.set(input.appSessionId, run);
     return run;

@@ -1,5 +1,19 @@
-export { appendFilesInputTag, buildCodexInputItems, normalizeImageDescriptors } from './image-attachments.js';
-export { createCompleteMessage, createNormalizedMessage } from './utils.js';
+export {
+  appendFilesInputTag,
+  buildCodexInputItems,
+  normalizeImageDescriptors,
+  parseFilesInputTag,
+  parseImagesInputTag,
+} from './image-attachments.js';
+export {
+  createCompleteMessage,
+  createNormalizedMessage,
+  generateMessageId,
+  normalizeProviderTimestamp,
+  sanitizeLeafDirectoryName,
+  sliceTailPage,
+} from './utils.js';
+export { prepareTranscriptMessages } from './message-unification.js';
 // WebSocket authentication and Agent routes use the existing upgrade/provider contracts.
 export type { AuthenticatedWebSocketRequest, ProviderRunFunction } from './types.js';
 export type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter, SessionExecutionOwner, ProviderRunReservation } from './types.js';
@@ -46,8 +60,10 @@ export type {
   ProviderSessionModel,
   CustomProviderModelInput,
   CustomProviderModelRecord,
+  FetchHistoryOptions,
+  FetchHistoryResult,
 } from './types.js';
-export type { IProvider, IProviderModels } from './interfaces.js';
+export type { IProvider, IProviderModels, IProviderSessions } from './interfaces.js';
 export { buildDefaultProviderCurrentActiveModel, isPlaceholderProviderModel, stripAnsiSequences, readObjectRecord, readOptionalString } from './utils.js';
 
 // Providers resolve the same external Codex and Antigravity CLIs for execution, metadata and updates.

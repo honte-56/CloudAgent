@@ -496,7 +496,9 @@ export function createAntigravityRuntime(
     const toolCalls = new Map<string, TrackedToolCallState>();
 
     const flushTextBlock = () => {
-      if (!currentText) {
+      const normalizedText = currentText.replace(/^\n+/, '');
+      if (!normalizedText.trim()) {
+        currentText = '';
         return;
       }
       const messageKey = `antigravity:live:${turnNonce}:text:${textBlockIndex}`;
@@ -507,7 +509,7 @@ export function createAntigravityRuntime(
         provider: PROVIDER,
         kind: 'text',
         role: 'assistant',
-        content: currentText,
+        content: normalizedText,
         ...(activeModel ? { model: activeModel } : {}),
       }));
       currentText = '';
@@ -562,6 +564,10 @@ export function createAntigravityRuntime(
           return;
         }
         currentText += chunk;
+        const normalizedText = currentText.replace(/^\n+/, '');
+        if (!normalizedText) {
+          return;
+        }
         const messageKey = `antigravity:live:${turnNonce}:text:${textBlockIndex}`;
         send(createNormalizedMessage({
           id: messageKey,
@@ -570,7 +576,7 @@ export function createAntigravityRuntime(
           provider: PROVIDER,
           kind: 'stream_delta',
           role: 'assistant',
-          content: currentText,
+          content: normalizedText,
           streamSnapshot: true,
           ...(activeModel ? { model: activeModel } : {}),
         }));

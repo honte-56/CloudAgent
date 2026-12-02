@@ -225,3 +225,83 @@ test('retires live Antigravity thinking, tool calls, tool results, and replies o
   const remaining = liveTurn1AndTurn2.filter((row) => !matches.has(row));
   assert.deepEqual(remaining.map((row) => row.id), ['antigravity:live:turn2:text:0']);
 });
+
+test('retires superseded live Antigravity TodoWrite snapshots onto the surviving persisted checklist row', () => {
+  const server: NormalizedMessage[] = [
+    {
+      id: 'antigravity:s1:step:2:tool:0',
+      messageKey: 'antigravity:s1:step:2:tool:0',
+      toolId: 'antigravity:s1:step:2:tool:0',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:05.000Z',
+      provider: 'antigravity',
+      kind: 'tool_use',
+      toolName: 'TodoWrite',
+      toolInput: {
+        todos: [
+          { content: 'Design pointer table', status: 'completed' },
+          { content: 'Render sprite preview', status: 'in_progress' },
+        ],
+      },
+    },
+  ];
+
+  const live: NormalizedMessage[] = [
+    {
+      id: 'call_todo_1',
+      messageKey: 'call_todo_1',
+      toolId: 'call_todo_1',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:02.000Z',
+      provider: 'antigravity',
+      kind: 'tool_use',
+      toolName: 'TodoWrite',
+      toolInput: {
+        todos: [
+          { content: 'Design pointer table', status: 'in_progress' },
+          { content: 'Render sprite preview', status: 'pending' },
+        ],
+      },
+    },
+    {
+      id: 'call_todo_1:result',
+      toolId: 'call_todo_1',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:02.100Z',
+      provider: 'antigravity',
+      kind: 'tool_result',
+      content: '',
+    },
+    {
+      id: 'call_todo_2',
+      messageKey: 'call_todo_2',
+      toolId: 'call_todo_2',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:05.100Z',
+      provider: 'antigravity',
+      kind: 'tool_use',
+      toolName: 'TodoWrite',
+      toolInput: {
+        todos: [
+          { content: 'Design pointer table', status: 'completed' },
+          { content: 'Render sprite preview', status: 'in_progress' },
+        ],
+      },
+    },
+    {
+      id: 'call_todo_2:result',
+      toolId: 'call_todo_2',
+      sessionId: 's1',
+      timestamp: '2026-12-01T08:00:05.200Z',
+      provider: 'antigravity',
+      kind: 'tool_result',
+      content: '',
+    },
+  ];
+
+  const matches = matchPersistedAntigravityRows(server, live);
+  assert.deepEqual(
+    live.filter((row) => !matches.has(row)),
+    [],
+  );
+});

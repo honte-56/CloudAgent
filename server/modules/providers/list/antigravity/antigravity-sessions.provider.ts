@@ -7,23 +7,25 @@ import {
   cleanAntigravityUserPrompt,
   normalizeAntigravityToolCall,
 } from '@/modules/providers/list/antigravity/antigravity-items.provider.js';
-import { parseFilesInputTag, parseImagesInputTag } from '@/shared/image-attachments.js';
-import type { IProviderSessions } from '@/shared/interfaces.js';
 import type {
   AnyRecord,
   FetchHistoryOptions,
   FetchHistoryResult,
+  IProviderSessions,
   NormalizedMessage,
-} from '@/shared/types.js';
+} from '@/shared/index.js';
 import {
   createNormalizedMessage,
   generateMessageId,
   normalizeProviderTimestamp,
+  parseFilesInputTag,
+  parseImagesInputTag,
+  prepareTranscriptMessages,
   readObjectRecord,
   readOptionalString,
   sanitizeLeafDirectoryName,
   sliceTailPage,
-} from '@/shared/utils.js';
+} from '@/shared/index.js';
 
 const PROVIDER = 'antigravity';
 
@@ -147,7 +149,7 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
   tokenUsage?: AntigravityTokenUsageSnapshot;
 } {
   const messages: NormalizedMessage[] = [];
-  const pendingToolIds: string[] = [];
+  const pendingToolCalls: NormalizedMessage[] = [];
 
   for (const line of content.split('\n')) {
     const trimmed = line.trim();
@@ -169,7 +171,7 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
     const type = readOptionalString(step.type) ?? '';
 
     if (type === 'USER_INPUT') {
-      pendingToolIds.length = 0;
+      pendingToolCalls.length = 0;
       const cleaned = cleanAntigravityUserPrompt(typeof step.content === 'string' ? step.content : '');
       const parsedImages = parseImagesInputTag(cleaned);
       const parsedFiles = parseFilesInputTag(parsedImages.text);
@@ -190,20 +192,14 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
     }
 
     if (type === 'GENERIC') {
-      if (pendingToolIds.length > 0) {
-        const toolId = pendingToolIds.shift()!;
+      if (pendingToolCalls.length > 0) {
+        const toolCallMessage = pendingToolCalls.shift()!;
         const status = readOptionalString(step.status) ?? '';
         const resultText = typeof step.content === 'string' ? step.content : '';
-        messages.push(createNormalizedMessage({
-          id: `${toolId}:result`,
-          sessionId,
-          timestamp,
-          provider: PROVIDER,
-          kind: 'tool_result',
-          toolId,
+        toolCallMessage.toolResult = {
           content: resultText,
           isError: status === 'ERROR' || status === 'FAILED',
-        }));
+        };
       }
       continue;
     }
@@ -226,7 +222,7 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
     // responses (or legacy untyped MODEL entries) carry user-facing thinking,
     // tool calls, and assistant replies.
     if (type === 'PLANNER_RESPONSE' || (step.source === 'MODEL' && !type)) {
-      pendingToolIds.length = 0;
+      pendingToolCalls.length = 0;
       const model = readOptionalString(step.model);
       const thinking = typeof step.thinking === 'string' ? step.thinking.trim() : '';
       if (thinking) {
@@ -269,8 +265,7 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
           name: call.name,
           rawInput: call.args,
         });
-        pendingToolIds.push(toolId);
-        messages.push(createNormalizedMessage({
+        const toolMessage = createNormalizedMessage({
           id: toolId,
           messageKey: toolId,
           sessionId,
@@ -280,20 +275,23 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
           toolName: canonical.toolName,
           toolInput: canonical.toolInput,
           toolId,
-        }));
+        });
+        pendingToolCalls.push(toolMessage);
+        messages.push(toolMessage);
       });
       continue;
     }
   }
 
   return {
-    messages,
+    messages: prepareTranscriptMessages(messages),
     tokenUsage: summarizeAntigravityTokenUsageFromContent(content),
   };
 }
 
 /**
- * Session/history provider for Antigravity live events and brain JSONL transcripts.
+ * Used by `antigravity.provider.ts` and provider tests to normalize live events
+ * and load unified Antigravity brain JSONL session history.
  */
 export class AntigravitySessionsProvider implements IProviderSessions {
   normalizeMessage(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {

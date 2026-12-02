@@ -1,21 +1,50 @@
 import type { ChatMessage, ToolGroupItem } from '@/shared/types';
 import { getToolConfig } from '@/modules/chat/tools/configs/toolConfigs';
+import { readBackgroundTaskId, readBackgroundTaskStatus } from '@/modules/chat/utils/backgroundTasks';
 
 export const TOOL_GROUP_THRESHOLD = 2;
 
 /** How many of a group's tool inputs the collapsed summary line spells out. */
 const PREVIEWED_TOOL_COUNT = 2;
 
+/**
+ * File-modification tools stay ungrouped in the main transcript so each changed
+ * file and its `+N -M` diff badge remain directly visible and one click away.
+ */
+const STANDALONE_FILE_DIFF_TOOLS = new Set([
+  'Edit',
+  'Write',
+  'ApplyPatch',
+  'MultiEdit',
+  'NotebookEdit',
+]);
+
+/**
+ * Interactive prompts, implementation plans, and running checklists own their
+ * own user-facing cards (`defaultOpen: true`) and must never be buried inside a
+ * collapsed exploration/command run.
+ */
+const STANDALONE_SURFACE_TOOLS = new Set([
+  'AskUserQuestion',
+  'request_user_input',
+  'McpElicitation',
+  'ExitPlanMode',
+  'exit_plan_mode',
+  'TodoWrite',
+  'TaskCreate',
+  'TaskUpdate',
+  'TaskList',
+  'TaskGet',
+]);
 
 export type MessageListItem = ChatMessage | ToolGroupItem;
 
-/** A run of consecutive tool rows, already narrowed to the ones that can group. */
-type GroupableToolRun = (ChatMessage & { toolName: string })[];
+type ToolCallMessage = ChatMessage & { toolName: string };
 
 type CachedToolGroup = {
   /** The exact run the group was built from; reused only while every row keeps its identity. */
-  run: GroupableToolRun;
-  /** Hidden reasoning both joins runs and changes what the preview names, so it is part of the key. */
+  run: ChatMessage[];
+  /** Visibility of interleaved reasoning changes both membership and badges, so it is part of the key. */
   showThinking: boolean;
   group: ToolGroupItem;
 };
@@ -28,25 +57,45 @@ type CachedToolGroup = {
 // weakly on the run's first row so entries disappear with the rows themselves.
 const toolGroupCache = new WeakMap<ChatMessage, CachedToolGroup>();
 
-function isSameRun(cachedRun: GroupableToolRun, run: GroupableToolRun): boolean {
+function isSameRun(cachedRun: ChatMessage[], run: ChatMessage[]): boolean {
   return cachedRun.length === run.length
     && cachedRun.every((message, index) => message === run[index]);
 }
 
+function collectDistinctToolNames(toolMessages: ToolCallMessage[]): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const message of toolMessages) {
+    if (!seen.has(message.toolName)) {
+      seen.add(message.toolName);
+      names.push(message.toolName);
+    }
+  }
+  return names;
+}
+
 /** The group object for a run, reused unchanged while the run's rows are unchanged. */
-function getToolGroup(run: GroupableToolRun, showThinking: boolean): ToolGroupItem {
+function getToolGroup(
+  run: ChatMessage[],
+  toolMessages: ToolCallMessage[],
+  showThinking: boolean,
+): ToolGroupItem {
   const first = run[0];
   const cached = toolGroupCache.get(first);
   if (cached && cached.showThinking === showThinking && isSameRun(cached.run, run)) {
     return cached.group;
   }
 
+  const toolNames = collectDistinctToolNames(toolMessages);
   const group: ToolGroupItem = {
     _isGroup: true,
-    toolName: first.toolName,
+    toolName: toolMessages[0].toolName,
+    toolNames,
+    toolCount: toolMessages.length,
+    thinkingCount: run.length - toolMessages.length,
     messages: run,
     timestamp: first.timestamp,
-    preview: buildGroupPreview(run),
+    preview: buildGroupPreview(toolMessages),
   };
   toolGroupCache.set(first, { run, showThinking, group });
   return group;
@@ -56,17 +105,82 @@ export function isToolGroupItem(item: MessageListItem): item is ToolGroupItem {
   return '_isGroup' in item && (item as ToolGroupItem)._isGroup === true;
 }
 
-// An agent's or a workflow's row is its whole card — status, timeline, result —
-// so it never folds into a collapsed run with its neighbours.
-function isGroupableToolMessage(message: ChatMessage): message is ChatMessage & { toolName: string } {
-  return Boolean(message.isToolUse && message.toolName && !message.isSubagentContainer && message.toolName !== 'Workflow');
+/**
+ * True when a shell command's structured result carries real file modifications
+ * (`BashEditDiff`), which should stay visible alongside ordinary `Edit` rows.
+ */
+function hasBashFileEdits(toolUseResult: unknown): boolean {
+  if (!toolUseResult || typeof toolUseResult !== 'object' || Array.isArray(toolUseResult)) {
+    return false;
+  }
+  const diff = (toolUseResult as { bashEditDiff?: unknown }).bashEditDiff;
+  if (!diff || typeof diff !== 'object' || Array.isArray(diff)) {
+    return false;
+  }
+  const record = diff as {
+    skipped?: unknown;
+    files?: unknown;
+    moreFiles?: unknown;
+  };
+  if (record.skipped === true) {
+    return false;
+  }
+  const fileCount = Array.isArray(record.files) ? record.files.length : 0;
+  const moreFiles = typeof record.moreFiles === 'number' && record.moreFiles > 0 ? record.moreFiles : 0;
+  return fileCount > 0 || moreFiles > 0;
+}
+
+/**
+ * True for exploration, search, read, and foreground command tool calls that
+ * can fold together into one expandable step group.
+ *
+ * Subagents, workflows, backgrounded tasks, file edits/diffs, interactive
+ * questions, plans, and checklists keep their own top-level cards.
+ */
+function isGroupableToolMessage(message: ChatMessage): message is ToolCallMessage {
+  if (!message.isToolUse || !message.toolName || message.isSubagentContainer || message.toolName === 'Workflow') {
+    return false;
+  }
+
+  if (STANDALONE_FILE_DIFF_TOOLS.has(message.toolName) || STANDALONE_SURFACE_TOOLS.has(message.toolName)) {
+    return false;
+  }
+
+  // A backgrounded command has a live anchor in BackgroundTasksStrip that must
+  // stay mounted on screen so clicking its chip can scroll straight to it.
+  if (readBackgroundTaskStatus(message) !== undefined || readBackgroundTaskId(message) !== undefined) {
+    return false;
+  }
+
+  if (message.toolName === 'Bash' && hasBashFileEdits(message.toolResult?.toolUseResult)) {
+    return false;
+  }
+
+  const inputConfig = getToolConfig(message.toolName).input;
+  if (
+    inputConfig.type === 'plan'
+    || inputConfig.contentType === 'diff'
+    || inputConfig.contentType === 'question-answer'
+    || inputConfig.contentType === 'todo-list'
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 // Messages that render nothing (e.g. reasoning hidden when showThinking is off)
-// shouldn't split an otherwise-continuous run of the same tool — providers like
-// Codex interleave hidden reasoning between consecutive tool calls.
+// shouldn't split an otherwise-continuous run of tools — providers interleave
+// reasoning between consecutive tool calls.
 function rendersNothing(message: ChatMessage, showThinking: boolean): boolean {
   return Boolean(message.isThinking && !showThinking);
+}
+
+// When thinking is shown, reasoning steps that lead into a groupable tool call
+// fold into the same expandable step group instead of slicing every tool turn
+// into isolated one-off rows.
+function isFoldableThinkingMessage(message: ChatMessage, showThinking: boolean): boolean {
+  return Boolean(message.isThinking && showThinking);
 }
 
 function parseToolInput(toolInput: unknown): unknown {
@@ -91,27 +205,25 @@ function getToolInputPreview(message: ChatMessage): string {
 }
 
 /**
- * Builds the collapsed group's summary line.
+ * Builds the collapsed group's summary line from its tool-call rows.
  *
  * Computed here rather than in the component so it happens once per grouping
  * pass instead of once per group render, and skipped entirely for runs the tool
- * group cache above can reuse — a run's preview depends on the whole run, which
- * is exactly what that cache compares.
+ * group cache above can reuse.
  */
-function buildGroupPreview(messages: ChatMessage[]): string {
-  const named = messages
+function buildGroupPreview(toolMessages: ToolCallMessage[]): string {
+  const named = toolMessages
     .slice(0, PREVIEWED_TOOL_COUNT)
     .map(getToolInputPreview)
     .filter(Boolean);
 
   const previewText = named.join(', ');
   // Subtracted from the previews actually printed, not from the two slots the
-  // line reserves, so that named + extraCount === messages.length for every
+  // line reserves, so that named + extraCount === toolMessages.length for every
   // input. A tool whose input yields no text — a Read with no file_path, an
   // input still arriving as partial JSON — is genuinely not named, so it
-  // belongs in the remainder. Counting slots instead makes a group of three
-  // whose first preview is empty render "/b.ts, +1 more" beside an x3 badge.
-  const extraCount = messages.length - named.length;
+  // belongs in the remainder.
+  const extraCount = toolMessages.length - named.length;
 
   if (!previewText) {
     return extraCount > 0 ? `+${extraCount} more` : '';
@@ -120,6 +232,11 @@ function buildGroupPreview(messages: ChatMessage[]): string {
   return extraCount > 0 ? `${previewText}, +${extraCount} more` : previewText;
 }
 
+/**
+ * Used by ChatMessagesPane and TranscriptExportDocument to collapse contiguous
+ * runs of exploration/command tool calls (and any visible reasoning steps that
+ * lead into them) into single expandable ToolGroupItem entries.
+ */
 export function groupConsecutiveTools(
   messages: ChatMessage[],
   showThinking: boolean = true,
@@ -130,40 +247,64 @@ export function groupConsecutiveTools(
   while (index < messages.length) {
     const message = messages[index];
 
-    if (!isGroupableToolMessage(message)) {
+    if (!isGroupableToolMessage(message) && !isFoldableThinkingMessage(message, showThinking)) {
       items.push(message);
       index += 1;
       continue;
     }
 
-    const run: GroupableToolRun = [message];
-    let nextIndex = index + 1;
+    const committedRun: ChatMessage[] = [];
+    const pendingThinking: ChatMessage[] = [];
+    const toolMessages: ToolCallMessage[] = [];
+    let cursor = index;
+    let committedNextIndex = index;
 
-    while (nextIndex < messages.length) {
-      const candidate = messages[nextIndex];
+    while (cursor < messages.length) {
+      const candidate = messages[cursor];
 
-      // Skip invisible interleaved messages so they don't break the run.
+      // Skip invisible interleaved messages so they neither mount nor break the run.
       if (rendersNothing(candidate, showThinking)) {
-        nextIndex += 1;
+        cursor += 1;
         continue;
       }
 
-      if (isGroupableToolMessage(candidate) && candidate.toolName === message.toolName) {
-        run.push(candidate);
-        nextIndex += 1;
+      // Buffer visible thinking until we see a groupable tool call it belongs
+      // to; trailing thinking before prose, an Edit, or end-of-stream stays
+      // outside the group so it renders beside the turn it actually precedes.
+      if (isFoldableThinkingMessage(candidate, showThinking)) {
+        pendingThinking.push(candidate);
+        cursor += 1;
+        continue;
+      }
+
+      if (isGroupableToolMessage(candidate)) {
+        if (pendingThinking.length > 0) {
+          committedRun.push(...pendingThinking);
+          pendingThinking.length = 0;
+        }
+        committedRun.push(candidate);
+        toolMessages.push(candidate);
+        cursor += 1;
+        committedNextIndex = cursor;
         continue;
       }
 
       break;
     }
 
-    if (run.length >= TOOL_GROUP_THRESHOLD) {
-      items.push(getToolGroup(run, showThinking));
-    } else {
-      items.push(...run);
+    if (toolMessages.length === 0) {
+      items.push(message);
+      index += 1;
+      continue;
     }
 
-    index = nextIndex;
+    if (toolMessages.length >= TOOL_GROUP_THRESHOLD) {
+      items.push(getToolGroup(committedRun, toolMessages, showThinking));
+    } else {
+      items.push(...committedRun);
+    }
+
+    index = committedNextIndex;
   }
 
   return items;

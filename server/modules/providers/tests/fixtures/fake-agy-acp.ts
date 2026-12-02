@@ -382,6 +382,10 @@ async function handlePrompt(id: string | number, params: JsonRecord): Promise<vo
   });
   sendNotification('session/update', {
     sessionId,
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\n' } },
+  });
+  sendNotification('session/update', {
+    sessionId,
     update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello ' } },
   });
   sendNotification('session/update', {

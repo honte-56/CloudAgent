@@ -264,7 +264,10 @@ export function matchPersistedAntigravityRows(
           return false;
         }
         const serverText = (server.content || '').trim();
-        return serverText === liveText || (live.kind === 'stream_delta' && serverText.startsWith(liveText));
+        return (
+          serverText === liveText
+          || (live.kind === 'stream_delta' && (serverText.startsWith(liveText) || liveText.startsWith(serverText)))
+        );
       });
       if (matched) {
         matches.set(live, matched);
@@ -285,6 +288,58 @@ export function matchPersistedAntigravityRows(
         if (live.toolId) {
           matchedToolCallByLiveToolId.set(live.toolId, matched);
         }
+      }
+    }
+  }
+
+  // `prepareTranscriptMessages` collapses unchanged checklists onto the first
+  // snapshot and back-to-back updates onto the latest snapshot, so retire the
+  // superseded live counterparts onto whichever persisted checklist survived.
+  let activeTodoMatch: { signature: string; persisted: NormalizedMessage } | null = null;
+  for (const live of realtimeMessages) {
+    if (live.role === 'user') {
+      activeTodoMatch = null;
+      continue;
+    }
+    if (!isEphemeralAntigravityRow(live) || live.kind !== 'tool_use' || live.toolName !== 'TodoWrite') {
+      continue;
+    }
+    const signature = antigravityToolSignature(live);
+    if (!signature) {
+      continue;
+    }
+    const existingMatch = matches.get(live);
+    if (existingMatch) {
+      activeTodoMatch = { signature, persisted: existingMatch };
+      continue;
+    }
+    if (activeTodoMatch && activeTodoMatch.signature === signature) {
+      matches.set(live, activeTodoMatch.persisted);
+      if (live.toolId) {
+        matchedToolCallByLiveToolId.set(live.toolId, activeTodoMatch.persisted);
+      }
+    }
+  }
+
+  let trailingMatchedTodo: NormalizedMessage | null = null;
+  for (let index = realtimeMessages.length - 1; index >= 0; index -= 1) {
+    const live = realtimeMessages[index];
+    if (live.kind === 'tool_result') {
+      continue;
+    }
+    if (!isEphemeralAntigravityRow(live) || live.kind !== 'tool_use' || live.toolName !== 'TodoWrite') {
+      trailingMatchedTodo = null;
+      continue;
+    }
+    const existingMatch = matches.get(live);
+    if (existingMatch) {
+      trailingMatchedTodo = existingMatch;
+      continue;
+    }
+    if (trailingMatchedTodo) {
+      matches.set(live, trailingMatchedTodo);
+      if (live.toolId) {
+        matchedToolCallByLiveToolId.set(live.toolId, trailingMatchedTodo);
       }
     }
   }

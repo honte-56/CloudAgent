@@ -881,10 +881,16 @@ export type QueuedSendOptions = Record<string, unknown>;
 /** Function that turns an old/new string pair into rendered diff lines; the chat session state supplies one memoized, caching instance so each file diff is computed only once. */
 export type DiffCalculator = (oldStr: string, newStr: string) => DiffLine[];
 
-/** A synthetic transcript entry standing for a run of consecutive calls to the same tool, produced by the message grouping pass and identified by its `_isGroup` flag so the message list can collapse the run into one expandable block. */
+/** A synthetic transcript entry standing for a contiguous run of groupable exploration/command tool calls (plus any visible reasoning steps interleaved between them), produced by the message grouping pass and identified by `_isGroup` so the transcript can collapse the run into one expandable block. */
 export type ToolGroupItem = {
   _isGroup: true;
   toolName: string;
+  /** Distinct tool names present in the run, ordered by first appearance. */
+  toolNames?: string[];
+  /** Number of tool-call rows inside `messages` (excluding interleaved thinking rows). */
+  toolCount?: number;
+  /** Number of visible thinking rows folded into `messages`. */
+  thinkingCount?: number;
   messages: ChatMessage[];
   timestamp: ChatMessage['timestamp'];
   /**

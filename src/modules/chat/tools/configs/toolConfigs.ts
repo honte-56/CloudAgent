@@ -93,6 +93,10 @@ const UNIFIED_TOOL_LABELS: Record<string, string> = {
   AskUserQuestion: 'Question',
 };
 
+/**
+ * Used by chat's ToolRenderer and ToolGroupContainer to turn canonical and
+ * namespaced MCP tool identifiers into readable UI labels.
+ */
 export function formatToolDisplayName(toolName: string): string {
   const unifiedLabel = UNIFIED_TOOL_LABELS[toolName];
   if (unifiedLabel) {

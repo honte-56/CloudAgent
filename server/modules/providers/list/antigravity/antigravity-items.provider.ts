@@ -71,6 +71,21 @@ function safeParseJsonObject(value: unknown): AnyRecord | null {
   return readObjectRecord(value);
 }
 
+function safeParseJsonArray(value: unknown): unknown[] | null {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /**
  * Unwraps string arguments serialized as JSON string literals inside
  * Antigravity `transcript.jsonl` `tool_calls[].args` (e.g. `"\"/path\""`).
@@ -140,12 +155,13 @@ export function cleanAntigravityUserPrompt(rawContent: string): string {
  * Used by `antigravity-runtime.provider.ts` and `normalizeAntigravityToolCall`.
  */
 export function mapAntigravityPlanTodos(entries: unknown): PlanStepInput[] {
-  if (!Array.isArray(entries)) {
+  const list = safeParseJsonArray(entries);
+  if (!list) {
     return [];
   }
 
   const todos: PlanStepInput[] = [];
-  for (const entry of entries) {
+  for (const entry of list) {
     const record = readObjectRecord(entry);
     if (!record) {
       continue;
@@ -392,7 +408,7 @@ export function normalizeAntigravityToolCall(call: {
   }
 
   if (lowerName === 'ask_question') {
-    const rawQuestions = Array.isArray(input.questions) ? input.questions : [];
+    const rawQuestions = safeParseJsonArray(input.questions) ?? [];
     const questions = rawQuestions.map((entry) => {
       const record = readObjectRecord(entry);
       if (!record) {
@@ -408,7 +424,7 @@ export function normalizeAntigravityToolCall(call: {
       };
     });
     const parsedAnswers = extractAskQuestionAnswers(call.rawOutput, call.content);
-    const inputAnswers = readObjectRecord(input.answers);
+    const inputAnswers = safeParseJsonObject(input.answers);
     const answers = parsedAnswers ?? (inputAnswers ? (inputAnswers as Record<string, string>) : null);
     return {
       toolName: 'AskUserQuestion',
@@ -423,9 +439,9 @@ export function normalizeAntigravityToolCall(call: {
     return {
       toolName: 'Task',
       toolInput: {
-        description: readOptionalString(input.Role) ?? readOptionalString(input.description) ?? title ?? 'Subagent',
-        prompt: readOptionalString(input.Prompt) ?? readOptionalString(input.prompt) ?? '',
-        subagent_type: readOptionalString(input.TypeName) ?? readOptionalString(input.subagent_type) ?? 'agent',
+        description: readUnwrappedArgString(input.Role) ?? readUnwrappedArgString(input.description) ?? title ?? 'Subagent',
+        prompt: readUnwrappedTextArg(input.Prompt) ?? readUnwrappedTextArg(input.prompt) ?? '',
+        subagent_type: readUnwrappedArgString(input.TypeName) ?? readUnwrappedArgString(input.subagent_type) ?? 'agent',
       },
     };
   }

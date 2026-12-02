@@ -430,3 +430,42 @@ test('a subscriber with no cursor replays from the current turn, not from the st
     assert.equal(chatRunRegistry.getReplayStartSeq('turn-start'), chatRunRegistry.getCursor('turn-start'));
   });
 });
+
+test('startRun preserves open subscriber connections from the previous completed run of the same session', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('multi-tab-session', 'antigravity', '/workspace/demo');
+    const tabOne = new FakeConnection();
+    const tabTwo = new FakeConnection();
+
+    const turnOne = chatRunRegistry.startRun({
+      appSessionId: 'multi-tab-session',
+      provider: 'antigravity',
+      providerSessionId: 'ag-1',
+      connection: tabOne,
+      userId: null,
+    });
+    assert.ok(turnOne);
+    chatRunRegistry.attachConnection('multi-tab-session', tabTwo);
+    turnOne.writer.send({ kind: 'text', role: 'assistant', provider: 'antigravity', sessionId: 'ag-1', content: 'Turn 1 done' });
+    turnOne.writer.sendComplete({ exitCode: 0 });
+
+    const turnTwo = chatRunRegistry.startRun({
+      appSessionId: 'multi-tab-session',
+      provider: 'antigravity',
+      providerSessionId: 'ag-1',
+      connection: tabTwo,
+      userId: null,
+    });
+    assert.ok(turnTwo);
+    turnTwo.writer.send({ kind: 'tool_use', provider: 'antigravity', sessionId: 'ag-1', toolName: 'Read', toolId: 'call_1' });
+
+    assert.equal(
+      tabOne.frames.some((frame) => frame.kind === 'tool_use' && frame.toolId === 'call_1'),
+      true,
+    );
+    assert.equal(
+      tabTwo.frames.some((frame) => frame.kind === 'tool_use' && frame.toolId === 'call_1'),
+      true,
+    );
+  });
+});

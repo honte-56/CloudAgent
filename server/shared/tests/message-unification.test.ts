@@ -181,6 +181,31 @@ test('a question that was never answered carries no answers', () => {
   assert.equal((unified.toolInput as { answers?: unknown }).answers, undefined);
 });
 
+test("Antigravity's indexed A1/A2 answer lines are folded onto AskUserQuestion", () => {
+  const [unified] = prepareTranscriptMessages([
+    message({
+      provider: 'antigravity',
+      kind: 'tool_use',
+      toolName: 'AskUserQuestion',
+      toolId: 'ag-q1',
+      toolInput: {
+        questions: [
+          { question: 'Grouping mode?', options: [{ label: 'Explore only' }] },
+          { question: 'Fold thinking?', options: [{ label: 'Yes' }] },
+        ],
+      },
+      toolResult: {
+        content: 'Created At: 2026-12-01T18:35:02-08:00\nCompleted At: 2026-12-01T18:38:51-08:00\nA1: Explore only\nA2: Yes',
+      },
+    }),
+  ]);
+
+  assert.deepEqual((unified.toolInput as { answers?: unknown }).answers, {
+    'Grouping mode?': 'Explore only',
+    'Fold thinking?': 'Yes',
+  });
+});
+
 test('a huge tool output is capped, and says how much it dropped', () => {
   const body = 'x'.repeat(120_000);
   const [unified] = prepareTranscriptMessages([

@@ -170,6 +170,15 @@ export class ChatSessionWriter {
     this.connections.add(newConnection);
   }
 
+  /**
+   * Open subscriber sockets from a previous turn of the same session so a
+   * second tab watching the conversation keeps receiving live events when
+   * another client starts the next run.
+   */
+  listOpenConnections(): RealtimeClientConnection[] {
+    return Array.from(this.connections).filter((connection) => connection.readyState === WS_OPEN_STATE);
+  }
+
   setSessionId(sessionId: string): void {
     this.captureProviderSessionId(sessionId);
   }

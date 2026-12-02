@@ -263,3 +263,86 @@ test('a late snapshot of an earlier item cannot loosen an established replay anc
   });
   expect(view.result.current.getMessages('one').map(message => message.id)).toEqual(['a', 'b', 'pending', 'c']);
 });
+
+test('retires a live Antigravity reply carrying leading newlines once its trimmed step_index row arrives, and updates in place while ahead', async () => {
+  const { view, send } = harness();
+  const prompt: NormalizedMessage = {
+    id: 'antigravity:one:step:0:user',
+    sessionId: 'one',
+    timestamp: '2026-12-02T03:30:00.000Z',
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'user',
+    content: 'Can we display frame previews here?',
+  };
+  const partialPersisted: NormalizedMessage = {
+    id: 'antigravity:one:step:1:text',
+    sessionId: 'one',
+    timestamp: '2026-12-02T03:40:20.000Z',
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'assistant',
+    model: 'gemini-4-carbon-high',
+    content: '**结论：完全可行，',
+  };
+  const finalPersisted: NormalizedMessage = {
+    ...partialPersisted,
+    content: '**结论：完全可行，且可以做到「零图片存储」。**',
+  };
+
+  // While the live stream is genuinely ahead of a partial persisted snapshot,
+  // merge updates the persisted row in place rather than rendering two bubbles.
+  act(() => {
+    send({
+      id: 'antigravity:live:794620cb:text:3',
+      messageKey: 'antigravity:live:794620cb:text:3',
+      sessionId: 'one',
+      timestamp: '2026-12-02T03:40:22.000Z',
+      provider: 'antigravity',
+      kind: 'stream_delta',
+      role: 'assistant',
+      model: 'gemini-4-carbon',
+      streamSnapshot: true,
+      seq: 10,
+      content: '\n\n**结论：完全可行，且可以做到「零图片存储」。**',
+    });
+    vi.advanceTimersByTime(60);
+  });
+  vi.mocked(api.providers.sessionMessages).mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ data: { messages: [prompt, partialPersisted], total: 2, hasMore: false } }),
+  } as Response);
+  await act(async () => { await view.result.current.fetchFromServer('one'); });
+  expect(view.result.current.getMessages('one')).toHaveLength(2);
+  expect((view.result.current.getMessages('one')[1]?.content ?? '').trim()).toBe('**结论：完全可行，且可以做到「零图片存储」。**');
+
+  // Once the finalized live text (with `\n\n` prefix) and the trimmed persisted
+  // `step_index` row carry identical words, the live row retires cleanly.
+  act(() => {
+    send({
+      id: 'antigravity:live:794620cb:text:3',
+      messageKey: 'antigravity:live:794620cb:text:3',
+      sessionId: 'one',
+      timestamp: '2026-12-02T03:40:22.478Z',
+      provider: 'antigravity',
+      kind: 'text',
+      role: 'assistant',
+      model: 'gemini-4-carbon',
+      seq: 11,
+      content: '\n\n**结论：完全可行，且可以做到「零图片存储」。**',
+    });
+  });
+  vi.mocked(api.providers.sessionMessages).mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ data: { messages: [prompt, finalPersisted], total: 2, hasMore: false } }),
+  } as Response);
+  await act(async () => { await view.result.current.refreshLatestFromServer('one'); });
+
+  const merged = view.result.current.getMessages('one');
+  expect(merged.map((message) => message.id)).toEqual([
+    'antigravity:one:step:0:user',
+    'antigravity:one:step:1:text',
+  ]);
+  expect(merged[1]?.model).toBe('gemini-4-carbon-high');
+  expect(view.result.current.getSessionSlot('one')?.realtimeMessages).toHaveLength(0);
+});

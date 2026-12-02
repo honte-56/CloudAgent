@@ -58,6 +58,8 @@ type SessionSlot = {
   _historyMutationQueue: Promise<void>;
   /** @internal Placement of each live row, keyed by the row's identity. */
   _liveAnchors: Map<string, LiveAnchor>;
+  /** @internal Persisted target identity for echo-matched streams still ahead of disk, so merge updates in place. */
+  _liveEchoTargets: Map<string, string>;
   status: SessionStatus;
   fetchedAt: number;
   /** Last live update, allowing the visible pane to avoid redundant file polling while streaming. */
@@ -89,6 +91,7 @@ function createEmptySlot(): SessionSlot {
     _lastRealtimeRef: EMPTY,
     _historyMutationQueue: Promise.resolve(),
     _liveAnchors: new Map(),
+    _liveEchoTargets: new Map(),
     status: 'idle',
     fetchedAt: 0,
     total: 0,
@@ -192,7 +195,7 @@ function matchKeylessAssistantEchoes(server: NormalizedMessage[], live: Normaliz
 /** True when a live text row is further along than the persisted copy of the same item. */
 function liveTextIsAhead(live: NormalizedMessage, persisted: NormalizedMessage): boolean {
   const isText = live.kind === 'stream_delta' || (live.kind === 'text' && live.role === 'assistant');
-  return isText && (live.content?.length ?? 0) > (persisted.content?.length ?? 0);
+  return isText && (live.content?.trim().length ?? 0) > (persisted.content?.trim().length ?? 0);
 }
 
 /**
@@ -209,6 +212,7 @@ function liveTextIsAhead(live: NormalizedMessage, persisted: NormalizedMessage):
 function reconcileLiveWithServer(slot: SessionSlot): void {
   const server = slot.serverMessages;
   const anchors = slot._liveAnchors;
+  const echoTargets = slot._liveEchoTargets;
   const persistedByIdentity = new Map(server.map((row) => [timelineIdentity(row), row]));
   // A tool result is drawn inside its call: once the persisted call carries
   // the result, the live result row has nothing left to say.
@@ -225,6 +229,7 @@ function reconcileLiveWithServer(slot: SessionSlot): void {
     ...matchKeylessAssistantEchoes(server, candidates),
     ...matchPersistedAntigravityRows(server, candidates),
   ]);
+  echoTargets.clear();
   const persistedAs = candidates.map((row): string | undefined => {
     const identity = timelineIdentity(row);
     const persisted = persistedByIdentity.get(identity);
@@ -233,7 +238,14 @@ function reconcileLiveWithServer(slot: SessionSlot): void {
       return liveTextIsAhead(row, persisted) ? undefined : identity;
     }
     const echo = echoMatches.get(row);
-    if (echo) return liveTextIsAhead(row, echo) ? undefined : timelineIdentity(echo);
+    if (echo) {
+      const echoIdentity = timelineIdentity(echo);
+      if (liveTextIsAhead(row, echo)) {
+        echoTargets.set(identity, echoIdentity);
+        return undefined;
+      }
+      return echoIdentity;
+    }
     return row.kind === 'tool_result' && row.toolId ? callIdentityByResultToolId.get(row.toolId) : undefined;
   });
 
@@ -312,7 +324,12 @@ function reconcileLiveWithServer(slot: SessionSlot): void {
 
 // ─── Merge ───────────────────────────────────────────────────────────────────
 
-function computeMerged(server: NormalizedMessage[], live: NormalizedMessage[], anchors: Map<string, LiveAnchor>): NormalizedMessage[] {
+function computeMerged(
+  server: NormalizedMessage[],
+  live: NormalizedMessage[],
+  anchors: Map<string, LiveAnchor>,
+  echoTargets: Map<string, string>,
+): NormalizedMessage[] {
   const rows = [...server];
   const indexByIdentity = new Map(server.map((row, index) => [timelineIdentity(row), index]));
   const before = new Map<number, NormalizedMessage[]>();
@@ -325,7 +342,8 @@ function computeMerged(server: NormalizedMessage[], live: NormalizedMessage[], a
 
   for (const row of live) {
     const identity = timelineIdentity(row);
-    const index = indexByIdentity.get(identity);
+    const echoTarget = echoTargets.get(identity);
+    const index = indexByIdentity.get(identity) ?? (echoTarget !== undefined ? indexByIdentity.get(echoTarget) : undefined);
     if (index !== undefined) {
       // The persisted copy is authoritative, except that a stream still ahead
       // of what the transcript holds is the fresher text.
@@ -366,7 +384,7 @@ function recomputeMergedIfNeeded(slot: SessionSlot): boolean {
   }
   slot._lastServerRef = slot.serverMessages;
   slot._lastRealtimeRef = slot.realtimeMessages;
-  slot.merged = computeMerged(slot.serverMessages, slot.realtimeMessages, slot._liveAnchors);
+  slot.merged = computeMerged(slot.serverMessages, slot.realtimeMessages, slot._liveAnchors, slot._liveEchoTargets);
   return true;
 }
 
@@ -664,6 +682,7 @@ export function useSessionStore() {
     // alongside the abandoned first and show the user both.
     const replacements = slot.realtimeMessages.filter((message) => message.replacesAnchorId === anchorId);
     slot._liveAnchors.clear();
+    slot._liveEchoTargets.clear();
     const lastKept = slot.serverMessages[slot.serverMessages.length - 1];
     if (replacements.length > 0 && lastKept) {
       slot._liveAnchors.set(timelineIdentity(replacements[replacements.length - 1]), { after: timelineIdentity(lastKept) });
@@ -735,7 +754,11 @@ export function useSessionStore() {
       reconcileLiveWithServer(slot);
       if (slot.realtimeMessages.length > MAX_REALTIME_MESSAGES) {
         const dropped = slot.realtimeMessages.slice(0, slot.realtimeMessages.length - MAX_REALTIME_MESSAGES);
-        for (const row of dropped) slot._liveAnchors.delete(timelineIdentity(row));
+        for (const row of dropped) {
+          const droppedIdentity = timelineIdentity(row);
+          slot._liveAnchors.delete(droppedIdentity);
+          slot._liveEchoTargets.delete(droppedIdentity);
+        }
         slot.realtimeMessages = slot.realtimeMessages.slice(-MAX_REALTIME_MESSAGES);
       }
     }

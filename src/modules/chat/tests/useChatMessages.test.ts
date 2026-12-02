@@ -271,3 +271,36 @@ test('an updated event finds a call launched before this page loaded through its
   const [row] = normalizedToChatMessages([workflowCall, launchAck, killed]);
   assert.equal(row?.taskStatus?.status, 'stopped');
 });
+
+test('supersedes back-to-back and unchanged live TodoWrite snapshots just like persisted transcripts', () => {
+  const firstTodo = message('todo-1', {
+    kind: 'tool_use',
+    toolId: 'todo-1',
+    toolName: 'TodoWrite',
+    toolInput: { todos: [{ content: 'Step 1', status: 'in_progress' }] },
+  });
+  const secondTodo = message('todo-2', {
+    kind: 'tool_use',
+    toolId: 'todo-2',
+    toolName: 'TodoWrite',
+    toolInput: { todos: [{ content: 'Step 1', status: 'completed' }] },
+  });
+  const readCall = message('read-1', {
+    kind: 'tool_use',
+    toolId: 'read-1',
+    toolName: 'Read',
+    toolInput: { file_path: 'src/index.ts' },
+  });
+  const duplicateTodo = message('todo-3', {
+    kind: 'tool_use',
+    toolId: 'todo-3',
+    toolName: 'TodoWrite',
+    toolInput: { todos: [{ content: 'Step 1', status: 'completed' }] },
+  });
+
+  const projected = normalizedToChatMessages([firstTodo, secondTodo, readCall, duplicateTodo]);
+  assert.deepEqual(
+    projected.map((entry) => entry.id),
+    ['todo-2', 'read-1'],
+  );
+});

@@ -1,12 +1,24 @@
 import { memo, useMemo, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { Brain, ChevronRight, Layers } from 'lucide-react';
 
-import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,DiffStats,Project,ToolGroupItem } from '@/shared/types';
-import { getToolConfig } from '@/modules/chat/tools';
+import type {
+  ChatMessage,
+  ClaudePermissionSuggestion,
+  DiffLine,
+  DiffStats,
+  LLMProvider,
+  PermissionGrantResult,
+  Project,
+  ToolGroupItem,
+} from '@/shared/types';
+import { formatToolDisplayName, getToolConfig } from '@/modules/chat/tools';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { DiffStatsBadge } from '@/modules/chat/tools/DiffStatsBadge';
 import { parseToolPayload, summarizeDiff } from '@/modules/chat/utils/messageTransforms';
+
+/** Maximum distinct tool labels spelled out in a mixed group's title before `+N`. */
+const MAX_MIXED_TOOL_LABELS = 3;
 
 type ToolGroupContainerProps = {
   group: ToolGroupItem;
@@ -23,19 +35,22 @@ type ToolGroupContainerProps = {
 };
 
 /**
- * Totals the lines a run of file edits added and removed.
+ * Totals the lines a homogeneous run of file edits added and removed.
  *
- * A collapsed group hides every individual diff behind `x4`, so without this
- * the one thing the row could usefully say about a batch of edits — how big it
- * is — is the one thing it did not. Returns null for groups of tools that do
- * not render a diff at all.
+ * File edits stay ungrouped in normal transcripts, but direct callers and tests
+ * that construct a homogeneous diff group still get the combined `+N -M` badge.
  */
 function useGroupDiffStats(
   toolName: string,
+  isMixed: boolean,
   messages: ChatMessage[],
   createDiff: (oldStr: string, newStr: string) => DiffLine[],
 ): DiffStats | null {
   return useMemo(() => {
+    if (isMixed) {
+      return null;
+    }
+
     const config = getToolConfig(toolName).input;
     if (config.contentType !== 'diff' || !config.getContentProps) {
       return null;
@@ -46,6 +61,9 @@ function useGroupDiffStats(
     let counted = 0;
 
     for (const message of messages) {
+      if (!message.isToolUse) {
+        continue;
+      }
       const contentProps = config.getContentProps(parseToolPayload(message.toolInput) ?? {});
       if (typeof contentProps?.oldContent !== 'string' || typeof contentProps?.newContent !== 'string') {
         continue;
@@ -58,20 +76,41 @@ function useGroupDiffStats(
     }
 
     return counted > 0 ? { added, removed } : null;
-  }, [createDiff, messages, toolName]);
+  }, [createDiff, isMixed, messages, toolName]);
 }
 
-function getToolGroupIcon(icon: string | undefined, toolName: string): string {
+function getToolGroupIcon(icon: string | undefined, toolLabel: string): string {
   if (icon === 'terminal') {
     return '$';
   }
 
-  return icon || toolName.slice(0, 1).toUpperCase();
+  return icon || toolLabel.slice(0, 1).toUpperCase();
+}
+
+function buildGroupLabel(toolNames: string[]): string {
+  const uniqueLabels: string[] = [];
+  const seen = new Set<string>();
+
+  for (const name of toolNames) {
+    const resolved = getToolConfig(name).input.label || formatToolDisplayName(name);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      uniqueLabels.push(resolved);
+    }
+  }
+
+  if (uniqueLabels.length <= MAX_MIXED_TOOL_LABELS) {
+    return uniqueLabels.join(' · ');
+  }
+
+  const head = uniqueLabels.slice(0, MAX_MIXED_TOOL_LABELS).join(' · ');
+  return `${head} · +${uniqueLabels.length - MAX_MIXED_TOOL_LABELS}`;
 }
 
 /**
- * Rendered by chat's ChatMessagesPane to collapse a run of consecutive tool
- * calls into a single expandable group in the transcript.
+ * Used by ChatMessagesPane and TranscriptExportDocument to collapse a run of
+ * consecutive exploration/command tool calls (and any interleaved reasoning)
+ * into a single expandable row in the transcript.
  */
 function ToolGroupContainer({
   group,
@@ -87,18 +126,30 @@ function ToolGroupContainer({
   provider,
 }: ToolGroupContainerProps) {
   const isExporting = useIsExportingTranscript();
-  // Collapsed on screen, always open in an export: the whole point of the
-  // group row is to hide detail the reader can ask for, and an exported file
-  // has no way to ask.
+  // Controls whether the user has opened this collapsed tool run; exports force
+  // children visible because static documents cannot be expanded interactively.
   const [isExpanded, setIsExpanded] = useState(false);
   const showChildren = isExpanded || isExporting;
-  const config = getToolConfig(group.toolName).input;
-  const label = config.label || group.toolName;
-  const iconClass = config.colorScheme?.icon || 'text-muted-foreground';
-  const icon = getToolGroupIcon(config.icon, group.toolName);
 
+  const distinctToolNames = group.toolNames && group.toolNames.length > 0
+    ? group.toolNames
+    : [group.toolName];
+  const isMixed = distinctToolNames.length > 1;
+  const config = getToolConfig(group.toolName).input;
+  const label = isMixed
+    ? buildGroupLabel(distinctToolNames)
+    : config.label || formatToolDisplayName(group.toolName);
+  const iconClass = isMixed
+    ? 'text-muted-foreground'
+    : config.colorScheme?.icon || 'text-muted-foreground';
+  const singleIcon = getToolGroupIcon(config.icon, label);
+
+  const toolCount = group.toolCount
+    ?? (group.messages.filter((message) => message.isToolUse).length || group.messages.length);
+  const thinkingCount = group.thinkingCount ?? 0;
+  const isRunning = group.messages.some((message) => message.isToolUse && message.toolStatus === 'in_progress');
   const preview = group.preview;
-  const groupDiffStats = useGroupDiffStats(group.toolName, group.messages, createDiff);
+  const groupDiffStats = useGroupDiffStats(group.toolName, isMixed, group.messages, createDiff);
 
   // Keys only have to be unique among this group's own rows, so repeats of the
   // same key are disambiguated here by occurrence.
@@ -127,23 +178,35 @@ function ToolGroupContainer({
           aria-hidden
         />
         <span className={`${iconClass} flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-lg bg-card text-xs font-medium`}>
-          {icon}
+          {isMixed ? <Layers className="h-3.5 w-3.5" aria-hidden /> : singleIcon}
         </span>
         <span className="min-w-0 flex-shrink-0 text-xs font-medium text-foreground">{label}</span>
         <span className="flex-shrink-0 rounded-full bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-          x{group.messages.length}
+          x{toolCount}
         </span>
+        {thinkingCount > 0 && (
+          <span className="flex flex-shrink-0 items-center gap-1 rounded-full bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+            <Brain className="h-3 w-3" aria-hidden />
+            {thinkingCount > 1 ? `x${thinkingCount}` : null}
+          </span>
+        )}
         {preview && (
           <>
             <span className="text-[10px] text-muted-foreground/40">/</span>
             <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{preview}</span>
           </>
         )}
+        {isRunning && !groupDiffStats && (
+          <span
+            aria-hidden
+            className="ml-auto h-2.5 w-2.5 flex-shrink-0 animate-spin rounded-full border-[1.5px] border-muted-foreground/30 border-t-foreground/70"
+          />
+        )}
         {groupDiffStats && <DiffStatsBadge stats={groupDiffStats} className="ml-auto pl-2" />}
       </button>
 
       {showChildren && (
-        <div className="mt-2 space-y-3 sm:space-y-4">
+        <div className="mt-2 space-y-2 border-l border-border/60 pl-3 sm:space-y-3">
           {group.messages.map((message, index) => (
             <MessageComponent
               key={messageKeys[index]}

@@ -602,5 +602,78 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
     });
   }
 
-  return converted;
+  return supersedeLiveChecklistSnapshots(converted);
+}
+
+function readChatChecklistSignature(message: ChatMessage): string {
+  if (!message.toolInput) {
+    return '';
+  }
+  try {
+    const parsed = typeof message.toolInput === 'string'
+      ? (JSON.parse(message.toolInput) as { todos?: unknown })
+      : (message.toolInput as { todos?: unknown });
+    if (!Array.isArray(parsed?.todos)) {
+      return '';
+    }
+    return JSON.stringify(parsed.todos.map((todo) => {
+      const entry = (todo && typeof todo === 'object' ? todo : {}) as { content?: unknown; status?: unknown };
+      return [
+        typeof entry.content === 'string' ? entry.content.trim() : '',
+        typeof entry.status === 'string' && entry.status.trim() ? entry.status.trim() : 'pending',
+      ];
+    }));
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Mirrors server-side `prepareTranscriptMessages` checklist deduplication on
+ * live UI projections so repeated or back-to-back `TodoWrite` updates collapse
+ * before the next history reload instead of stacking duplicate checklist cards.
+ */
+function supersedeLiveChecklistSnapshots(messages: ChatMessage[]): ChatMessage[] {
+  let todoCount = 0;
+  for (const message of messages) {
+    if (message.isToolUse && message.toolName === 'TodoWrite') {
+      todoCount += 1;
+      if (todoCount >= 2) {
+        break;
+      }
+    }
+  }
+  if (todoCount < 2) {
+    return messages;
+  }
+
+  const superseded = new Set<number>();
+  let openSnapshotIndex = -1;
+  let keptSignature: string | null = null;
+
+  messages.forEach((message, index) => {
+    if (!message.isToolUse || message.toolName !== 'TodoWrite') {
+      if (message.type === 'user') {
+        keptSignature = null;
+      }
+      openSnapshotIndex = -1;
+      return;
+    }
+
+    const signature = readChatChecklistSignature(message);
+    if (signature && signature === keptSignature) {
+      superseded.add(index);
+      return;
+    }
+
+    if (openSnapshotIndex !== -1) {
+      superseded.add(openSnapshotIndex);
+    }
+    openSnapshotIndex = index;
+    keptSignature = signature;
+  });
+
+  return superseded.size > 0
+    ? messages.filter((_, index) => !superseded.has(index))
+    : messages;
 }

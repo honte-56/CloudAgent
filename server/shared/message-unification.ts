@@ -137,8 +137,34 @@ function keyAnswersByQuestion(questions: unknown, rawAnswers: AnyRecord): Record
   return answers;
 }
 
+/**
+ * Recovers answers from Antigravity's `A1: <label>` transcript result lines,
+ * pairing each 1-based answer line with the question at that position.
+ */
+function readIndexedAnswerLines(questions: unknown, content: string): Record<string, string> {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return {};
+  }
+
+  const answers: Record<string, string> = {};
+  for (const rawLine of content.split('\n')) {
+    const match = /^A(\d+):\s*(.+)$/.exec(rawLine.trim());
+    if (!match) {
+      continue;
+    }
+    const questionIndex = Number.parseInt(match[1], 10) - 1;
+    const questionRecord = readObjectRecord(questions[questionIndex]);
+    const questionText = readNonEmptyString(questionRecord?.question);
+    const answerText = match[2].trim();
+    if (questionText && answerText) {
+      answers[questionText] = answerText;
+    }
+  }
+  return answers;
+}
+
 /** Pulls the answer map out of whichever result shape the provider produced. */
-function readAskAnswers(message: NormalizedMessage): AnyRecord | null {
+function readAskAnswers(message: NormalizedMessage, questions?: unknown): AnyRecord | null {
   const structured = readObjectRecord(readObjectRecord(message.toolResult?.toolUseResult)?.answers);
   if (structured) {
     return structured;
@@ -155,7 +181,12 @@ function readAskAnswers(message: NormalizedMessage): AnyRecord | null {
   }
 
   const fromSentence = readAnswersFromAcknowledgement(content);
-  return Object.keys(fromSentence).length > 0 ? fromSentence : null;
+  if (Object.keys(fromSentence).length > 0) {
+    return fromSentence;
+  }
+
+  const fromIndexedLines = readIndexedAnswerLines(questions, content);
+  return Object.keys(fromIndexedLines).length > 0 ? fromIndexedLines : null;
 }
 
 /**
@@ -171,10 +202,12 @@ function unifyAskCall(message: NormalizedMessage): void {
     return;
   }
 
-  const rawAnswers = readAskAnswers(message);
-  message.toolInput = rawAnswers
-    ? { ...input, answers: keyAnswersByQuestion(input.questions, rawAnswers) }
-    : input;
+  const rawAnswers = readAskAnswers(message, input.questions);
+  if (rawAnswers) {
+    message.toolInput = { ...input, answers: keyAnswersByQuestion(input.questions, rawAnswers) };
+  } else if (typeof message.toolInput === 'string') {
+    message.toolInput = input;
+  }
 }
 
 //----------------- RUNNING CHECKLIST ------------
@@ -362,23 +395,9 @@ function capToolResult(message: NormalizedMessage): void {
 /**
  * Turns one loaded history into exactly the rows the transcript draws.
  *
- * Three things happen here:
- *
- * 1. Provider-specific interaction rows are rewritten onto the canonical
- *    shapes described above.
- * 2. Checklist snapshots that a later snapshot supersedes are dropped.
- *    Consecutive snapshots are the normal case once incremental task calls are
- *    replayed — three `TaskCreate` calls in a row describe one list, not three
- *    — and keeping only the last of a run turns a wall of near-identical cards
- *    into the single checklist the model was actually building. Snapshots
- *    separated by real work are all kept, so the list still reappears wherever
- *    it changed.
- * 3. Standalone tool-result rows are dropped, because the provider has already
- *    attached each result to the call it belongs to and the chat draws it
- *    there. Shipping the row twice is half of everything a tool-heavy Claude
- *    session sends.
- * 4. Tool output is capped, so one `Read` of an image cannot cost the session
- *    a megabyte of memory for content nothing renders.
+ * Used by the `providers` module (Claude, Codex, and Antigravity session
+ * readers) before tail-page slicing so checklist snapshots, user-question
+ * answers, attached tool results, and output size limits behave identically.
  *
  * Mutates and returns the given array; callers own it.
  */

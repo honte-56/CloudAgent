@@ -74,4 +74,54 @@ describe('diff stats on a collapsed tool group', () => {
 
     expect(renderGroup('Read', [readMessage, readMessage])).not.toContain('lines added');
   });
+
+  it('renders a mixed tool breakdown label and tool-only count badge when exploration tools interleave with reasoning', () => {
+    const group: ToolGroupItem = {
+      _isGroup: true,
+      toolName: 'Read',
+      toolNames: ['Read', 'Bash'],
+      toolCount: 2,
+      thinkingCount: 1,
+      messages: [
+        {
+          type: 'assistant',
+          content: 'checking files',
+          timestamp: new Date('2026-08-23T00:00:00.000Z'),
+          isThinking: true,
+        } as unknown as ChatMessage,
+        {
+          type: 'assistant',
+          content: '',
+          timestamp: new Date('2026-08-23T00:00:01.000Z'),
+          isToolUse: true,
+          toolName: 'Read',
+          toolInput: serializeToolInput({ file_path: '/tmp/demo/a.js' }),
+        } as unknown as ChatMessage,
+        {
+          type: 'assistant',
+          content: '',
+          timestamp: new Date('2026-08-23T00:00:02.000Z'),
+          isToolUse: true,
+          toolName: 'Bash',
+          toolInput: serializeToolInput({ command: 'git grep demo' }),
+        } as unknown as ChatMessage,
+      ],
+      timestamp: new Date('2026-08-23T00:00:00.000Z') as unknown as ChatMessage['timestamp'],
+      preview: '/tmp/demo/a.js, git grep demo',
+    };
+
+    const markup = renderToStaticMarkup(
+      React.createElement(ToolGroupContainer, {
+        group,
+        prevMessage: null,
+        createDiff,
+        getMessageKey: (message: ChatMessage) => String(message.timestamp),
+        provider: 'antigravity' as const,
+      }),
+    );
+
+    expect(markup).toContain('Read · Bash');
+    expect(markup).toContain('x2');
+    expect(markup).toContain('/tmp/demo/a.js, git grep demo');
+  });
 });

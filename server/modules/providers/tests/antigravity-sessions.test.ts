@@ -132,7 +132,7 @@ test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, str
       const sessionsProvider = new AntigravitySessionsProvider();
       const history = await sessionsProvider.fetchHistory(sessionId, { limit: 50, offset: 0 });
 
-      assert.equal(history.total, 6);
+      assert.equal(history.total, 5);
       assert.equal(history.hasMore, false);
       assert.deepEqual(
         history.messages.map((msg) => ({
@@ -147,7 +147,6 @@ test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, str
           { kind: 'thinking', role: undefined, toolName: undefined, toolId: undefined, content: 'Check the entry file first.' },
           { kind: 'text', role: 'assistant', toolName: undefined, toolId: undefined, content: 'Reading app.ts now.' },
           { kind: 'tool_use', role: undefined, toolName: 'Read', toolId: `antigravity:${sessionId}:step:1:tool:0`, content: undefined },
-          { kind: 'tool_result', role: undefined, toolName: undefined, toolId: `antigravity:${sessionId}:step:1:tool:0`, content: 'export const app = true;' },
           { kind: 'text', role: 'assistant', toolName: undefined, toolId: undefined, content: 'app.ts exports `app`.' },
         ],
       );
@@ -155,6 +154,10 @@ test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, str
         file_path: path.join(workspacePath, 'src', 'app.ts'),
         offset: 1,
         limit: 10,
+      });
+      assert.deepEqual(history.messages[3]?.toolResult, {
+        content: 'export const app = true;',
+        isError: false,
       });
       assert.deepEqual(
         sessionsProvider.normalizeMessage({ source: 'MODEL', type: 'GENERIC', content: 'Created At: hidden' }, sessionId),
@@ -171,12 +174,13 @@ test('AntigravitySessionsProvider parses transcript steps, pairs tool calls, str
 
       const countOnly = await sessionsProvider.fetchHistory(sessionId, { limit: 0, offset: 0 });
       assert.equal(countOnly.messages.length, 0);
-      assert.equal(countOnly.total, 6);
+      assert.equal(countOnly.total, 5);
       assert.equal(countOnly.hasMore, true);
 
       const page = await sessionsProvider.fetchHistory(sessionId, { limit: 2, offset: 1 });
       assert.equal(page.hasMore, true);
-      assert.deepEqual(page.messages.map((msg) => msg.kind), ['tool_use', 'tool_result']);
+      assert.deepEqual(page.messages.map((msg) => msg.kind), ['text', 'tool_use']);
+      assert.equal(page.messages[1]?.toolResult?.content, 'export const app = true;');
 
       sessionsDb.createSession(sessionId, 'antigravity', workspacePath, 'Test AG', undefined, undefined, transcriptPath);
       const tokenService = createProviderTokenUsageService();
@@ -294,6 +298,145 @@ test('AntigravitySessionSynchronizer indexes CLI and desktop brain roots and ded
       assert.equal(desktopSession?.provider, 'antigravity');
       assert.equal(desktopSession?.custom_name, 'Inspect app.ts');
       assert.equal(desktopSession?.jsonl_path, desktopTranscript);
+    });
+  } finally {
+    restoreHome();
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('AntigravitySessionsProvider unifies consecutive update_steps checklists, folds ask_question answers, and caps oversized tool output', { concurrency: false }, async () => {
+  const tempHome = await mkdtemp(path.join(os.tmpdir(), 'ag-unification-home-'));
+  const sessionId = 'conv-cli-unify';
+  const transcriptPath = path.join(
+    tempHome,
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    sessionId,
+    '.system_generated',
+    'logs',
+    'transcript_full.jsonl',
+  );
+  await mkdir(path.dirname(transcriptPath), { recursive: true });
+
+  const hugeOutput = 'X'.repeat(60_000);
+  await writeFile(
+    transcriptPath,
+    [
+      JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-06-01T10:00:00.000Z',
+        content: '<USER_REQUEST>\nRefactor module\n</USER_REQUEST>',
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-06-01T10:00:01.000Z',
+        tool_calls: [
+          {
+            name: 'ask_question',
+            args: {
+              questions: JSON.stringify([
+                { question: 'Scope?', options: ['Frontend', 'Both'] },
+              ]),
+            },
+          },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-06-01T10:00:05.000Z',
+        content: 'Created At: 2026-06-01T10:00:01Z\nCompleted At: 2026-06-01T10:00:05Z\nA1: Both',
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-06-01T10:00:06.000Z',
+        tool_calls: [
+          {
+            name: 'update_steps',
+            args: {
+              steps: JSON.stringify([
+                { title: 'Inspect files', status: 'in_progress' },
+                { title: 'Run tests', status: 'pending' },
+              ]),
+            },
+          },
+          {
+            name: 'update_steps',
+            args: {
+              steps: JSON.stringify([
+                { title: 'Inspect files', status: 'done' },
+                { title: 'Run tests', status: 'in_progress' },
+              ]),
+            },
+          },
+          {
+            name: 'read_file',
+            args: { Path: JSON.stringify('/repo/big.log') },
+          },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 4,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-06-01T10:00:06.100Z',
+        content: 'OK',
+      }),
+      JSON.stringify({
+        step_index: 5,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-06-01T10:00:06.200Z',
+        content: 'OK',
+      }),
+      JSON.stringify({
+        step_index: 6,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-06-01T10:00:06.300Z',
+        content: hugeOutput,
+      }),
+    ].join('\n'),
+    'utf8',
+  );
+
+  const restoreHome = patchHomeDir(tempHome);
+  try {
+    await withIsolatedDatabase(async () => {
+      const sessionsProvider = new AntigravitySessionsProvider();
+      const history = await sessionsProvider.fetchHistory(sessionId);
+
+      // User prompt + AskUserQuestion + 1 kept TodoWrite (first superseded) + Read = 4 rows
+      assert.equal(history.total, 4);
+      assert.deepEqual(
+        history.messages.map((msg) => msg.toolName ?? msg.role),
+        ['user', 'AskUserQuestion', 'TodoWrite', 'Read'],
+      );
+
+      assert.deepEqual((history.messages[1]?.toolInput as { answers?: unknown })?.answers, {
+        'Scope?': 'Both',
+      });
+      assert.deepEqual(history.messages[2]?.toolInput, {
+        todos: [
+          { content: 'Inspect files', status: 'completed' },
+          { content: 'Run tests', status: 'in_progress' },
+        ],
+      });
+      const readOutput = String(history.messages[3]?.toolResult?.content ?? '');
+      assert.ok(readOutput.length < hugeOutput.length);
+      assert.match(readOutput, /… 20000 more characters$/);
     });
   } finally {
     restoreHome();

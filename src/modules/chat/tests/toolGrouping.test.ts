@@ -13,13 +13,14 @@ import type { ChatMessage } from '@/shared/types';
  * the transcript, including ten times a second while streaming.
  */
 
-const toolMessage = (toolName: string, toolInput: unknown): ChatMessage => ({
+const toolMessage = (toolName: string, toolInput: unknown, extra: Partial<ChatMessage> = {}): ChatMessage => ({
   type: 'tool',
   content: '',
   timestamp: '2024-01-01T00:00:00.000Z',
   isToolUse: true,
   toolName,
   toolInput: typeof toolInput === 'string' ? toolInput : JSON.stringify(toolInput),
+  ...extra,
 });
 
 const textMessage = (content: string): ChatMessage => ({
@@ -28,9 +29,9 @@ const textMessage = (content: string): ChatMessage => ({
   timestamp: '2024-01-01T00:00:00.000Z',
 });
 
-const thinkingMessage = (): ChatMessage => ({
+const thinkingMessage = (content = 'deliberating'): ChatMessage => ({
   type: 'assistant',
-  content: 'deliberating',
+  content,
   timestamp: '2024-01-01T00:00:00.000Z',
   isThinking: true,
 });
@@ -45,6 +46,8 @@ test('a run of same-tool calls is grouped and carries a precomputed preview', ()
   const [group] = items;
   assert.ok(isToolGroupItem(group));
   assert.equal(group.preview, '/a.ts, /b.ts');
+  assert.deepEqual(group.toolNames, ['Read']);
+  assert.equal(group.toolCount, 2);
 });
 
 test('a group of more than two calls reports the remainder', () => {
@@ -67,14 +70,79 @@ test('a single tool call is not grouped', () => {
   assert.equal(isToolGroupItem(items[0]), false);
 });
 
-test('different tools are not grouped together', () => {
+test('alternating exploration and command tools fold into one mixed group', () => {
+  const items = groupConsecutiveTools([
+    toolMessage('Read', { file_path: '/src/a.ts' }),
+    toolMessage('Bash', { command: 'git grep -n "foo" src/' }),
+    toolMessage('Read', { file_path: '/src/b.ts' }),
+    toolMessage('Grep', { pattern: 'bar' }),
+  ]);
+
+  assert.equal(items.length, 1);
+  const [group] = items;
+  assert.ok(isToolGroupItem(group));
+  assert.deepEqual(group.toolNames, ['Read', 'Bash', 'Grep']);
+  assert.equal(group.toolCount, 4);
+  assert.equal(group.preview, '/src/a.ts, git grep -n "foo" src/, +2 more');
+});
+
+test('file modification tools stay standalone and split surrounding exploration runs', () => {
   const items = groupConsecutiveTools([
     toolMessage('Read', { file_path: '/a.ts' }),
-    toolMessage('Write', { file_path: '/b.ts' }),
+    toolMessage('Bash', { command: 'git grep -n "x" src/' }),
+    toolMessage('Edit', { file_path: '/a.ts', old_string: '1', new_string: '2' }),
+    toolMessage('Write', { file_path: '/b.ts', content: 'export const b = 1;' }),
+    toolMessage('Read', { file_path: '/c.ts' }),
+    toolMessage('Glob', { pattern: '**/*.ts' }),
+  ]);
+
+  assert.equal(items.length, 4);
+  assert.ok(isToolGroupItem(items[0]));
+  assert.equal(isToolGroupItem(items[1]), false);
+  assert.equal((items[1] as ChatMessage).toolName, 'Edit');
+  assert.equal(isToolGroupItem(items[2]), false);
+  assert.equal((items[2] as ChatMessage).toolName, 'Write');
+  assert.ok(isToolGroupItem(items[3]));
+});
+
+test('a Bash command carrying file diffs stays standalone like an Edit', () => {
+  const items = groupConsecutiveTools([
+    toolMessage('Read', { file_path: '/a.ts' }),
+    toolMessage('Bash', { command: 'sed -i s/a/b/ /a.ts' }, {
+      toolResult: {
+        content: '',
+        isError: false,
+        toolUseResult: {
+          bashEditDiff: {
+            files: [{ filePath: '/a.ts', hunks: [], created: false, deleted: false }],
+          },
+        },
+      },
+    }),
   ]);
 
   assert.equal(items.length, 2);
   assert.equal(items.every((item) => !isToolGroupItem(item)), true);
+});
+
+test('interactive questions, plans, checklists, and backgrounded commands never fold into groups', () => {
+  const items = groupConsecutiveTools([
+    toolMessage('Read', { file_path: '/a.ts' }),
+    toolMessage('TodoWrite', { todos: [{ content: 'Step 1', status: 'in_progress' }] }),
+    toolMessage('AskUserQuestion', { questions: [{ question: 'Proceed?' }] }),
+    toolMessage('ExitPlanMode', { plan: '# Plan' }),
+    toolMessage('Bash', { command: 'npm run dev' }, {
+      toolResult: {
+        content: 'running',
+        isError: false,
+        toolUseResult: { backgroundTaskId: 'bg-1' },
+      },
+    }),
+    toolMessage('Read', { file_path: '/b.ts' }),
+  ]);
+
+  assert.equal(items.length, 6);
+  assert.equal(items.filter(isToolGroupItem).length, 0);
 });
 
 test('a text turn splits a run', () => {
@@ -96,18 +164,10 @@ test('an unparsable tool input does not throw while grouping', () => {
 
   const [group] = items;
   assert.ok(isToolGroupItem(group));
-  // Read's getValue reads .file_path off the parsed input; the unparsable input
-  // stays a string, so there is nothing to show. The group must still form, the
-  // raw JSON must not leak into the summary line, and both calls must be
-  // accounted for as unnamed.
   assert.equal(group.preview, '+2 more');
 });
 
 test('a tool with no config is previewed by what it operated on', () => {
-  // Exercises the other half of getToolInputPreview: unknown tools resolve to
-  // the Default config, whose title summarizes the input. Previewing the
-  // config's own label instead made every unmapped provider tool collapse into
-  // an identical, meaningless "Parameters, Parameters" line.
   const items = groupConsecutiveTools([
     toolMessage('SomeUnknownTool', { command: 'npm test' }),
     toolMessage('SomeUnknownTool', { file_path: '/repo/a.ts' }),
@@ -130,8 +190,6 @@ test('the group carries the run\u2019s first timestamp, which is what the search
 });
 
 test('a call the line cannot name is counted in the remainder', () => {
-  // One of the two is named, so the other is "more" — the badge says x2 and the
-  // line accounts for two calls.
   const items = groupConsecutiveTools([
     toolMessage('Read', { file_path: '/a.ts' }),
     toolMessage('Read', {}),
@@ -143,9 +201,6 @@ test('a call the line cannot name is counted in the remainder', () => {
 });
 
 test('the named calls plus the remainder always add up to the group size', () => {
-  // The invariant that keeps the summary honest next to ToolGroupContainer's
-  // x{messages.length} badge. Subtracting the two preview slots instead of the
-  // previews that produced text renders "+1 more" for three hidden calls.
   const items = groupConsecutiveTools([
     toolMessage('Read', {}),
     toolMessage('Read', { file_path: '/b.ts' }),
@@ -171,10 +226,7 @@ test('a group that can name nothing still accounts for every call', () => {
   assert.equal(group.preview, '+5 more');
 });
 
-test('hidden reasoning between two tool calls does not split the run', () => {
-  // Codex interleaves reasoning between consecutive tool calls; with thinking
-  // turned off those messages render nothing, so splitting on them would show
-  // two ungrouped rows with an invisible gap between them.
+test('hidden reasoning between two tool calls is skipped without splitting the run', () => {
   const items = groupConsecutiveTools([
     toolMessage('Read', { file_path: '/a.ts' }),
     thinkingMessage(),
@@ -182,33 +234,45 @@ test('hidden reasoning between two tool calls does not split the run', () => {
   ], false);
 
   assert.equal(items.length, 1);
-  assert.equal(isToolGroupItem(items[0]), true);
+  const [group] = items;
+  assert.ok(isToolGroupItem(group));
+  assert.equal(group.messages.length, 2);
+  assert.equal(group.toolCount, 2);
+  assert.equal(group.thinkingCount, 0);
 });
 
-test('reasoning the user can see does split the run', () => {
-  const items = groupConsecutiveTools([
-    toolMessage('Read', { file_path: '/a.ts' }),
-    thinkingMessage(),
-    toolMessage('Read', { file_path: '/b.ts' }),
-  ], true);
+test('visible reasoning leading into exploration tools folds into the same group in chronological order while trailing reasoning before prose stays outside', () => {
+  const t1 = thinkingMessage('plan first read');
+  const r1 = toolMessage('Read', { file_path: '/a.ts' });
+  const t2 = thinkingMessage('plan grep');
+  const b1 = toolMessage('Bash', { command: 'git grep foo' });
+  const tFinal = thinkingMessage('synthesize answer');
+  const finalReply = textMessage('Here is the answer.');
+
+  const items = groupConsecutiveTools([t1, r1, t2, b1, tFinal, finalReply], true);
 
   assert.equal(items.length, 3);
-  assert.equal(items.filter(isToolGroupItem).length, 0);
+  const [group, trailingThought, reply] = items;
+  assert.ok(isToolGroupItem(group));
+  assert.deepEqual(group.messages, [t1, r1, t2, b1]);
+  assert.equal(group.toolCount, 2);
+  assert.equal(group.thinkingCount, 2);
+  assert.equal(group.preview, '/a.ts, git grep foo');
+  assert.equal(trailingThought, tFinal);
+  assert.equal(reply, finalReply);
 });
 
-test('showThinking defaults to on, so a caller that omits it does not collapse a visible turn', () => {
-  const withThinkingShown = groupConsecutiveTools([
-    toolMessage('Read', { file_path: '/a.ts' }),
-    thinkingMessage(),
-    toolMessage('Read', { file_path: '/b.ts' }),
-  ]);
+test('visible reasoning before a single tool call stays ungrouped', () => {
+  const t1 = thinkingMessage('plan single read');
+  const r1 = toolMessage('Read', { file_path: '/a.ts' });
+  const reply = textMessage('Done');
 
-  assert.equal(withThinkingShown.length, 3);
+  const items = groupConsecutiveTools([t1, r1, reply], true);
+
+  assert.deepEqual(items, [t1, r1, reply]);
 });
 
 test('a subagent container is never absorbed into a group', () => {
-  // It renders its own nested transcript, so collapsing it into a one-line
-  // summary would hide the whole subagent run.
   const items = groupConsecutiveTools([
     toolMessage('Task', { prompt: 'a' }),
     { ...toolMessage('Task', { prompt: 'b' }), isSubagentContainer: true },
@@ -219,9 +283,6 @@ test('a subagent container is never absorbed into a group', () => {
 });
 
 test('consecutive workflow launches keep their own cards instead of folding into a run', () => {
-  // A collapsed run mounts nothing until expanded, which would hide two
-  // workflows' names, statuses and the anchors the background-tasks strip
-  // scrolls to.
   const items = groupConsecutiveTools([
     toolMessage('Workflow', { script: "export const meta = { name: 'a' }" }),
     toolMessage('Workflow', { script: "export const meta = { name: 'b' }" }),
@@ -239,7 +300,7 @@ test('consecutive workflow launches keep their own cards instead of folding into
  */
 test('an unchanged run comes back as the same group object', () => {
   const first = toolMessage('Read', { file_path: '/a.ts' });
-  const second = toolMessage('Read', { file_path: '/b.ts' });
+  const second = toolMessage('Bash', { command: 'git grep -n "x" src/' });
   const tail = textMessage('done');
 
   const [groupA] = groupConsecutiveTools([first, second, tail]);
@@ -268,8 +329,12 @@ test('a run that grew, changed rows, or changed showThinking is rebuilt', () => 
   assert.ok(isToolGroupItem(replaced));
   assert.notEqual(replaced, initial);
 
-  // Hidden reasoning both joins runs and changes what the preview names.
-  const [rehidden] = groupConsecutiveTools([first, thinkingMessage(), second], false);
-  assert.ok(isToolGroupItem(rehidden));
-  assert.notEqual(rehidden, initial);
+  // Toggling showThinking changes whether interleaved reasoning rows belong in the group.
+  const thought = thinkingMessage();
+  const [shown] = groupConsecutiveTools([first, thought, second], true);
+  const [rehidden] = groupConsecutiveTools([first, thought, second], false);
+  assert.ok(isToolGroupItem(shown) && isToolGroupItem(rehidden));
+  assert.notEqual(rehidden, shown);
+  assert.equal(shown.messages.length, 3);
+  assert.equal(rehidden.messages.length, 2);
 });

@@ -74,6 +74,14 @@ afterEach(() => {
 
 it('saves instructions for the selected provider and hides the editor for unsupported providers', async () => {
   render(<Settings isOpen onClose={vi.fn()} />);
+  const main = within(settings()).getByRole('main');
+  expect(Array.from(main.querySelectorAll('[data-pill-active]'), (pill) => pill.textContent)).toEqual([
+    'Claude',
+    'Codex',
+    'Antigravity',
+    'Cursor',
+    'OpenCode',
+  ]);
   selectProvider('Claude');
   selectInstructions();
   const input = await screen.findByRole('textbox', { name: 'Global instructions' });

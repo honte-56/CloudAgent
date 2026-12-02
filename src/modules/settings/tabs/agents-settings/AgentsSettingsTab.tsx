@@ -8,6 +8,9 @@ import AgentSelectorSection from '@/modules/settings/tabs/agents-settings/sectio
 
 type ProviderAuthStatusByProvider = Record<AgentProvider, ProviderAuthStatus>;
 
+// Provider tab order shown at the top of the Agents settings view.
+const VISIBLE_AGENTS: AgentProvider[] = ['claude', 'codex', 'antigravity', 'cursor', 'opencode'];
+
 type AgentsSettingsTabProps = {
   providerAuthStatus: ProviderAuthStatusByProvider;
   onProviderLogin: (provider: AgentProvider) => void;
@@ -43,10 +46,6 @@ export default function AgentsSettingsTab({
     if (selectedAgent === 'antigravity') return ['account', 'models', 'instructions', 'mcp', 'skills'];
     return ['account', 'models', 'permissions', 'instructions', 'mcp', 'skills'];
   }, [selectedAgent]);
-
-  const visibleAgents = useMemo<AgentProvider[]>(() => {
-    return ['claude', 'cursor', 'codex', 'opencode', 'antigravity'];
-  }, []);
 
   const agentContextById = useMemo<AgentContextByProvider>(() => ({
     claude: {
@@ -87,7 +86,7 @@ export default function AgentsSettingsTab({
   return (
     <div className="-mx-4 -mb-4 -mt-2 flex min-h-[300px] min-w-0 flex-col overflow-hidden md:-mx-6 md:-mb-6 md:-mt-2 md:min-h-[500px]">
       <AgentSelectorSection
-        agents={visibleAgents}
+        agents={VISIBLE_AGENTS}
         selectedAgent={selectedAgent}
         onSelectAgent={(agent) => {
           if (agent !== selectedAgent) requestLeave(() => setSelectedAgent(agent));

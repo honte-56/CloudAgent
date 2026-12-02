@@ -8,16 +8,19 @@ export const TOOL_GROUP_THRESHOLD = 2;
 const PREVIEWED_TOOL_COUNT = 2;
 
 /**
- * File-modification tools stay ungrouped in the main transcript so each changed
- * file and its `+N -M` diff badge remain directly visible and one click away.
+ * File-modification tools fold into their own contiguous edit groups (with
+ * combined `+N -M` diff totals) rather than merging into surrounding
+ * exploration/command runs, so code changes stay visually distinct from reads.
  */
-const STANDALONE_FILE_DIFF_TOOLS = new Set([
+const FILE_DIFF_TOOLS = new Set([
   'Edit',
   'Write',
   'ApplyPatch',
   'MultiEdit',
   'NotebookEdit',
 ]);
+
+type ToolGroupKind = 'explore' | 'edit';
 
 /**
  * Interactive prompts, implementation plans, and running checklists own their
@@ -131,42 +134,44 @@ function hasBashFileEdits(toolUseResult: unknown): boolean {
 }
 
 /**
- * True for exploration, search, read, and foreground command tool calls that
- * can fold together into one expandable step group.
- *
- * Subagents, workflows, backgrounded tasks, file edits/diffs, interactive
- * questions, plans, and checklists keep their own top-level cards.
+ * Classifies a tool call into the `'edit'` bucket (file writes/edits/patches)
+ * or `'explore'` bucket (reads, searches, foreground shell commands), or `null`
+ * for standalone cards (subagents, workflows, background tasks, Bash file-diff
+ * summaries, interactive prompts, plans, and checklists).
  */
-function isGroupableToolMessage(message: ChatMessage): message is ToolCallMessage {
+function getToolGroupKind(message: ChatMessage): ToolGroupKind | null {
   if (!message.isToolUse || !message.toolName || message.isSubagentContainer || message.toolName === 'Workflow') {
-    return false;
+    return null;
   }
 
-  if (STANDALONE_FILE_DIFF_TOOLS.has(message.toolName) || STANDALONE_SURFACE_TOOLS.has(message.toolName)) {
-    return false;
+  if (STANDALONE_SURFACE_TOOLS.has(message.toolName)) {
+    return null;
   }
 
   // A backgrounded command has a live anchor in BackgroundTasksStrip that must
   // stay mounted on screen so clicking its chip can scroll straight to it.
   if (readBackgroundTaskStatus(message) !== undefined || readBackgroundTaskId(message) !== undefined) {
-    return false;
+    return null;
   }
 
   if (message.toolName === 'Bash' && hasBashFileEdits(message.toolResult?.toolUseResult)) {
-    return false;
+    return null;
   }
 
   const inputConfig = getToolConfig(message.toolName).input;
   if (
     inputConfig.type === 'plan'
-    || inputConfig.contentType === 'diff'
     || inputConfig.contentType === 'question-answer'
     || inputConfig.contentType === 'todo-list'
   ) {
-    return false;
+    return null;
   }
 
-  return true;
+  if (FILE_DIFF_TOOLS.has(message.toolName) || inputConfig.contentType === 'diff') {
+    return 'edit';
+  }
+
+  return 'explore';
 }
 
 // Messages that render nothing (e.g. reasoning hidden when showThinking is off)
@@ -234,8 +239,9 @@ function buildGroupPreview(toolMessages: ToolCallMessage[]): string {
 
 /**
  * Used by ChatMessagesPane and TranscriptExportDocument to collapse contiguous
- * runs of exploration/command tool calls (and any visible reasoning steps that
- * lead into them) into single expandable ToolGroupItem entries.
+ * runs of exploration/command tool calls or consecutive file-modification tool
+ * calls (plus any visible reasoning steps that lead into them) into single
+ * expandable ToolGroupItem entries.
  */
 export function groupConsecutiveTools(
   messages: ChatMessage[],
@@ -247,7 +253,7 @@ export function groupConsecutiveTools(
   while (index < messages.length) {
     const message = messages[index];
 
-    if (!isGroupableToolMessage(message) && !isFoldableThinkingMessage(message, showThinking)) {
+    if (getToolGroupKind(message) === null && !isFoldableThinkingMessage(message, showThinking)) {
       items.push(message);
       index += 1;
       continue;
@@ -256,6 +262,7 @@ export function groupConsecutiveTools(
     const committedRun: ChatMessage[] = [];
     const pendingThinking: ChatMessage[] = [];
     const toolMessages: ToolCallMessage[] = [];
+    let runKind: ToolGroupKind | null = null;
     let cursor = index;
     let committedNextIndex = index;
 
@@ -268,22 +275,24 @@ export function groupConsecutiveTools(
         continue;
       }
 
-      // Buffer visible thinking until we see a groupable tool call it belongs
-      // to; trailing thinking before prose, an Edit, or end-of-stream stays
-      // outside the group so it renders beside the turn it actually precedes.
+      // Buffer visible thinking until we see a same-bucket tool call it belongs
+      // to; trailing thinking before prose, another bucket, or end-of-stream
+      // stays outside so it attaches to whichever turn or group follows next.
       if (isFoldableThinkingMessage(candidate, showThinking)) {
         pendingThinking.push(candidate);
         cursor += 1;
         continue;
       }
 
-      if (isGroupableToolMessage(candidate)) {
+      const candidateKind = getToolGroupKind(candidate);
+      if (candidateKind !== null && (runKind === null || candidateKind === runKind)) {
+        runKind = candidateKind;
         if (pendingThinking.length > 0) {
           committedRun.push(...pendingThinking);
           pendingThinking.length = 0;
         }
         committedRun.push(candidate);
-        toolMessages.push(candidate);
+        toolMessages.push(candidate as ToolCallMessage);
         cursor += 1;
         committedNextIndex = cursor;
         continue;

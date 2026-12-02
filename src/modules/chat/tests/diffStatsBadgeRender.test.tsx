@@ -124,4 +124,43 @@ describe('diff stats on a collapsed tool group', () => {
     expect(markup).toContain('x2');
     expect(markup).toContain('/tmp/demo/a.js, git grep demo');
   });
+
+  it('totals added and removed lines across a mixed Edit and Write group', () => {
+    const group: ToolGroupItem = {
+      _isGroup: true,
+      toolName: 'Edit',
+      toolNames: ['Edit', 'Write'],
+      toolCount: 2,
+      thinkingCount: 0,
+      messages: [
+        editMessage('a\nb', 'a\nB'),
+        {
+          type: 'assistant',
+          content: '',
+          timestamp: new Date('2026-08-23T00:00:01.000Z'),
+          isToolUse: true,
+          toolName: 'Write',
+          toolInput: serializeToolInput({
+            file_path: '/tmp/demo/b.js',
+            content: 'line1\nline2\nline3',
+          }),
+        } as unknown as ChatMessage,
+      ],
+      timestamp: new Date('2026-08-23T00:00:00.000Z') as unknown as ChatMessage['timestamp'],
+      preview: 'a.js, b.js',
+    };
+
+    const markup = renderToStaticMarkup(
+      React.createElement(ToolGroupContainer, {
+        group,
+        prevMessage: null,
+        createDiff,
+        getMessageKey: (message: ChatMessage) => `${String(message.toolName)}-${String(message.timestamp)}`,
+        provider: 'antigravity' as const,
+      }),
+    );
+
+    expect(markup).toContain('Edit · Write');
+    expect(markup).toContain('4 lines added, 1 removed');
+  });
 });

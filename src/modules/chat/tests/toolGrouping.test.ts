@@ -86,23 +86,62 @@ test('alternating exploration and command tools fold into one mixed group', () =
   assert.equal(group.preview, '/src/a.ts, git grep -n "foo" src/, +2 more');
 });
 
-test('file modification tools stay standalone and split surrounding exploration runs', () => {
+test('consecutive file modification tools fold into their own edit group while staying separate from exploration runs', () => {
   const items = groupConsecutiveTools([
     toolMessage('Read', { file_path: '/a.ts' }),
     toolMessage('Bash', { command: 'git grep -n "x" src/' }),
     toolMessage('Edit', { file_path: '/a.ts', old_string: '1', new_string: '2' }),
     toolMessage('Write', { file_path: '/b.ts', content: 'export const b = 1;' }),
-    toolMessage('Read', { file_path: '/c.ts' }),
+    toolMessage('Write', { file_path: '/c.ts', content: 'export const c = 2;' }),
+    toolMessage('Read', { file_path: '/d.ts' }),
     toolMessage('Glob', { pattern: '**/*.ts' }),
   ]);
 
-  assert.equal(items.length, 4);
+  assert.equal(items.length, 3);
+  const [exploreFirst, editGroup, exploreSecond] = items;
+  assert.ok(isToolGroupItem(exploreFirst));
+  assert.deepEqual(exploreFirst.toolNames, ['Read', 'Bash']);
+  assert.ok(isToolGroupItem(editGroup));
+  assert.deepEqual(editGroup.toolNames, ['Edit', 'Write']);
+  assert.equal(editGroup.toolCount, 3);
+  assert.equal(editGroup.preview, 'a.ts, b.ts, +1 more');
+  assert.ok(isToolGroupItem(exploreSecond));
+  assert.deepEqual(exploreSecond.toolNames, ['Read', 'Glob']);
+});
+
+test('a single file modification between exploration runs stays standalone', () => {
+  const items = groupConsecutiveTools([
+    toolMessage('Read', { file_path: '/a.ts' }),
+    toolMessage('Read', { file_path: '/b.ts' }),
+    toolMessage('Edit', { file_path: '/a.ts', old_string: '1', new_string: '2' }),
+    toolMessage('Bash', { command: 'npm test' }),
+    toolMessage('Bash', { command: 'npm run build' }),
+  ]);
+
+  assert.equal(items.length, 3);
   assert.ok(isToolGroupItem(items[0]));
   assert.equal(isToolGroupItem(items[1]), false);
   assert.equal((items[1] as ChatMessage).toolName, 'Edit');
-  assert.equal(isToolGroupItem(items[2]), false);
-  assert.equal((items[2] as ChatMessage).toolName, 'Write');
-  assert.ok(isToolGroupItem(items[3]));
+  assert.ok(isToolGroupItem(items[2]));
+});
+
+test('visible reasoning between an exploration group and a file-edit group folds into the file-edit group it precedes', () => {
+  const r1 = toolMessage('Read', { file_path: '/a.ts' });
+  const r2 = toolMessage('Read', { file_path: '/b.ts' });
+  const thought = thinkingMessage('apply edits to both files');
+  const w1 = toolMessage('Write', { file_path: '/a.ts', content: 'a' });
+  const w2 = toolMessage('Write', { file_path: '/b.ts', content: 'b' });
+
+  const items = groupConsecutiveTools([r1, r2, thought, w1, w2], true);
+
+  assert.equal(items.length, 2);
+  const [readGroup, writeGroup] = items;
+  assert.ok(isToolGroupItem(readGroup) && isToolGroupItem(writeGroup));
+  assert.deepEqual(readGroup.messages, [r1, r2]);
+  assert.equal(readGroup.thinkingCount, 0);
+  assert.deepEqual(writeGroup.messages, [thought, w1, w2]);
+  assert.equal(writeGroup.toolCount, 2);
+  assert.equal(writeGroup.thinkingCount, 1);
 });
 
 test('a Bash command carrying file diffs stays standalone like an Edit', () => {

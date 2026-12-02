@@ -35,33 +35,26 @@ type ToolGroupContainerProps = {
 };
 
 /**
- * Totals the lines a homogeneous run of file edits added and removed.
- *
- * File edits stay ungrouped in normal transcripts, but direct callers and tests
- * that construct a homogeneous diff group still get the combined `+N -M` badge.
+ * Totals the lines added and removed across every file-diff call in a collapsed
+ * group (including mixed `Edit · Write` runs), so the header keeps showing the
+ * net `+N -M` scale of a batch of edits without opening each file.
  */
 function useGroupDiffStats(
-  toolName: string,
-  isMixed: boolean,
+  fallbackToolName: string,
   messages: ChatMessage[],
   createDiff: (oldStr: string, newStr: string) => DiffLine[],
 ): DiffStats | null {
   return useMemo(() => {
-    if (isMixed) {
-      return null;
-    }
-
-    const config = getToolConfig(toolName).input;
-    if (config.contentType !== 'diff' || !config.getContentProps) {
-      return null;
-    }
-
     let added = 0;
     let removed = 0;
     let counted = 0;
 
     for (const message of messages) {
       if (!message.isToolUse) {
+        continue;
+      }
+      const config = getToolConfig(message.toolName || fallbackToolName).input;
+      if (config.contentType !== 'diff' || !config.getContentProps) {
         continue;
       }
       const contentProps = config.getContentProps(parseToolPayload(message.toolInput) ?? {});
@@ -76,7 +69,7 @@ function useGroupDiffStats(
     }
 
     return counted > 0 ? { added, removed } : null;
-  }, [createDiff, isMixed, messages, toolName]);
+  }, [createDiff, fallbackToolName, messages]);
 }
 
 function getToolGroupIcon(icon: string | undefined, toolLabel: string): string {
@@ -149,7 +142,7 @@ function ToolGroupContainer({
   const thinkingCount = group.thinkingCount ?? 0;
   const isRunning = group.messages.some((message) => message.isToolUse && message.toolStatus === 'in_progress');
   const preview = group.preview;
-  const groupDiffStats = useGroupDiffStats(group.toolName, isMixed, group.messages, createDiff);
+  const groupDiffStats = useGroupDiffStats(group.toolName, group.messages, createDiff);
 
   // Keys only have to be unique among this group's own rows, so repeats of the
   // same key are disambiguated here by occurrence.
@@ -196,13 +189,17 @@ function ToolGroupContainer({
             <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{preview}</span>
           </>
         )}
-        {isRunning && !groupDiffStats && (
-          <span
-            aria-hidden
-            className="ml-auto h-2.5 w-2.5 flex-shrink-0 animate-spin rounded-full border-[1.5px] border-muted-foreground/30 border-t-foreground/70"
-          />
+        {(isRunning || groupDiffStats) && (
+          <span className="ml-auto flex flex-shrink-0 items-center gap-2 pl-2">
+            {groupDiffStats && <DiffStatsBadge stats={groupDiffStats} />}
+            {isRunning && (
+              <span
+                aria-hidden
+                className="h-2.5 w-2.5 flex-shrink-0 animate-spin rounded-full border-[1.5px] border-muted-foreground/30 border-t-foreground/70"
+              />
+            )}
+          </span>
         )}
-        {groupDiffStats && <DiffStatsBadge stats={groupDiffStats} className="ml-auto pl-2" />}
       </button>
 
       {showChildren && (

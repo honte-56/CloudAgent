@@ -43,6 +43,7 @@
     "server:bundle": "npm run build && node scripts/release/build-server-bundle.js",
     "desktop:icon:mac": "node electron/scripts/generate-macos-icon.js",
     "deploy:local": "node scripts/deploy-local.mjs",
+    "deploy:idle": "node scripts/deploy-when-idle.mjs",
     "build": "npm run build:client && npm run build:server",
     "build:client": "vite build",
     "prebuild:server": "node -e \"require('node:fs').rmSync('dist-server.next', { recursive: true, force: true })\"",

@@ -88,6 +88,11 @@ To sync the checkout with its configured Git upstream before publishing, use
 `npm run deploy:local -- --pull` on `main`. The in-app Git update button uses
 this command. Local publishing works independently of GitHub Actions artifacts.
 
+On Linux hosts managed by `systemd --user` (`cloudcli.service`), run
+`npm run deploy:idle` (or `npm run deploy:idle -- --pull`) to publish the
+frontend immediately and restart/verify `cloudcli.service` automatically once
+all active sessions in its cgroup have finished.
+
 After building, use `npm link` to enable the `cloudagent` command; `cloudcli` remains a compatibility alias. The package name is `@honte-56/cloudagent`; this rename does not publish an npm package, so use the source installation above.
 
 Build the desktop app with `npm run desktop:pack`. Published artifacts belong on [GitHub Releases](https://github.com/honte-56/CloudAgent/releases). Docker templates still install upstream CloudCLI images.

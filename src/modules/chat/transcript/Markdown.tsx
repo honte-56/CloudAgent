@@ -1,5 +1,5 @@
 import React, { memo, useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -32,6 +32,23 @@ type MarkdownProps = {
 const isExternalHref = (href?: string): boolean =>
   !!href && (/^(https?:|mailto:|tel:|data:)/i.test(href) || href.startsWith('#'));
 
+// react-markdown's default urlTransform strips `file:` URLs to "", which drops
+// the full path on model-authored `file:///...` links and images and forces
+// links to fall back to their display text (often just a basename). Allow
+// `file://` with a path while keeping defaultUrlTransform for all other URLs.
+const markdownUrlTransform = (url: string): string =>
+  /^file:\/\/.+/i.test(url) ? url : defaultUrlTransform(url);
+
+// Strip a `file://` (or `file://localhost`) URI prefix into a filesystem path,
+// turning Windows `file:///C:/...` into `C:/...`.
+const stripFileScheme = (value: string): string => {
+  if (!/^file:\/\//i.test(value)) {
+    return value;
+  }
+  const withoutScheme = value.replace(/^file:\/\/(?:localhost)?/i, '');
+  return /^\/[A-Za-z]:[\\/]/.test(withoutScheme) ? withoutScheme.slice(1) : withoutScheme;
+};
+
 // Read the trailing `:line` / `:line:col` suffix so the editor can reveal it.
 // Both this and stripLineSuffix are anchored at the end, so callers pass an
 // already-trimmed reference.
@@ -43,13 +60,61 @@ const lineFromRef = (value: string): number | null => {
 // Strip a trailing `:line` / `:line:col` suffix (e.g. `src/foo.ts:130`).
 const stripLineSuffix = (value: string): string => value.replace(/:\d+(?::\d+)?$/, '');
 
+// Read a GitHub/IDE-style `#L10`, `#L10-L20`, or `#L10C4-L20C8` line fragment.
+const lineFromHashFragment = (fragment: string): number | null => {
+  const match = fragment.match(/^L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i);
+  return match ? Number(match[1]) : null;
+};
+
+// Split a markdown file reference into a filesystem path and optional line
+// number. For URL hrefs, any unencoded `#` starts a URI fragment (literal `#`
+// in filenames is `%23`); for link-text fallbacks, only `#L...` line anchors
+// are stripped so literal `#` characters stay intact.
+const parseFileReference = (reference: string, isHref: boolean): { filePath: string; line: number | null } => {
+  const trimmed = reference.trim();
+  let withoutHash = trimmed;
+  let hashLine: number | null = null;
+
+  if (isHref) {
+    const hashIndex = trimmed.indexOf('#');
+    if (hashIndex !== -1) {
+      withoutHash = trimmed.slice(0, hashIndex);
+      hashLine = lineFromHashFragment(trimmed.slice(hashIndex + 1));
+    }
+  } else {
+    const lineAnchorMatch = trimmed.match(/#(L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/i);
+    if (lineAnchorMatch) {
+      withoutHash = trimmed.slice(0, -lineAnchorMatch[0].length);
+      hashLine = lineFromHashFragment(lineAnchorMatch[1]);
+    }
+  }
+
+  const line = hashLine ?? lineFromRef(withoutHash);
+  let filePath = stripFileScheme(stripLineSuffix(withoutHash));
+  if (isHref) {
+    // Markdown hrefs are URL-encoded; the editor needs a filesystem path.
+    // Decode once, after removing URI fragments and line suffixes, and leave
+    // literal paths from link text untouched.
+    try {
+      filePath = decodeURIComponent(filePath);
+    } catch {
+      // Preserve malformed percent sequences instead of failing the click.
+    }
+  }
+
+  return { filePath, line };
+};
+
 // A usable file path contains a separator or a filename with an extension.
 const looksLikeFilePath = (value?: string): value is string => {
   if (!value) {
     return false;
   }
-  const cleaned = stripLineSuffix(value.trim());
-  if (!cleaned || cleaned === '#') {
+  const trimmed = value.trim();
+  const hashIndex = trimmed.indexOf('#');
+  const withoutHash = hashIndex === -1 ? trimmed : trimmed.slice(0, hashIndex);
+  const cleaned = stripLineSuffix(stripFileScheme(withoutHash));
+  if (!cleaned) {
     return false;
   }
   return /[\\/]/.test(cleaned) || /\.[a-z0-9]+$/i.test(cleaned);
@@ -312,27 +377,12 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
               className="cursor-pointer text-primary hover:underline"
               onClick={(event) => {
                 event.preventDefault();
-                // Normalized once for every branch below: the href arrives
-                // trimmed from the parser, but the link-text fallback keeps a
-                // trailing space (``[`src/foo.ts:12` ]()``), and that space
-                // defeats the `$`-anchored suffix strip.
-                const reference = fileRef.trim();
-                let filePath = stripLineSuffix(reference);
-                if (fileHref) {
-                  // Markdown hrefs are URL-encoded; the editor needs a filesystem
-                  // path. Decode once, after removing navigation suffixes, and
-                  // leave literal paths from link text untouched.
-                  try {
-                    filePath = decodeURIComponent(filePath);
-                  } catch {
-                    // Preserve malformed percent sequences instead of failing the click.
-                  }
-                }
+                const { filePath, line } = parseFileReference(fileRef, Boolean(fileHref));
                 if (filePath.endsWith('/')) {
                   openDirectory(filePath);
                   return;
                 }
-                openFileInEditor(filePath, lineFromRef(reference));
+                openFileInEditor(filePath, line);
               }}
             >
               {linkChildren}
@@ -356,7 +406,12 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
   );
 
   return (
-    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components as any}>
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      urlTransform={markdownUrlTransform}
+      components={components as any}
+    >
       {content}
     </ReactMarkdown>
   );

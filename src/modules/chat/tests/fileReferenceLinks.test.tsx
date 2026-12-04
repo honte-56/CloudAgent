@@ -83,3 +83,30 @@ test('external URLs keep normal navigation and their URL encoding', () => {
   assert.equal(link.getAttribute('href'), 'https://example.com/%E5%AD%97%E5%B9%95.srt');
   assert.equal(link.getAttribute('target'), '_blank');
 });
+
+test.each([
+  ['[refactor-plan.md](file:///srv/workspace/docs/refactor-plan.md)', 'refactor-plan.md', '/srv/workspace/docs/refactor-plan.md', null],
+  ['[第1节](file:///srv/workspace/docs/refactor-plan.md#L10-L20)', '第1节', '/srv/workspace/docs/refactor-plan.md', 10],
+  ['[第2节](file:///srv/workspace/docs/refactor-plan.md#L42)', '第2节', '/srv/workspace/docs/refactor-plan.md', 42],
+  ['[第3节](file:///srv/workspace/docs/refactor-plan.md#L42C5-L50C10)', '第3节', '/srv/workspace/docs/refactor-plan.md', 42],
+  ['[章节](file:///srv/workspace/docs/refactor-plan.md#section-1)', '章节', '/srv/workspace/docs/refactor-plan.md', null],
+  ['[本地](file://localhost/srv/workspace/docs/refactor-plan.md)', '本地', '/srv/workspace/docs/refactor-plan.md', null],
+  ['[Windows](file:///C:/Users/me/docs/refactor-plan.md#L12)', 'Windows', 'C:/Users/me/docs/refactor-plan.md', 12],
+  ['[中文](file:///srv/workspace/docs/%E6%96%87%E6%A1%A3.md#L5)', '中文', '/srv/workspace/docs/文档.md', 5],
+  ['[相对](docs/refactor-plan.md#L15)', '相对', 'docs/refactor-plan.md', 15],
+])('a file:// or hash-anchored link %s (%s) opens %s at line %s', (markdown, label, expectedPath, expectedLine) => {
+  clickReference(markdown, label);
+  assert.deepEqual(openFileInEditor.mock.calls, [[expectedPath, expectedLine]]);
+});
+
+test('a file:// directory URL opens the directory in the file tree', () => {
+  clickReference('[docs](file:///srv/workspace/docs/)', 'docs');
+  assert.equal(openFileInEditor.mock.calls.length, 0);
+  assert.deepEqual(openDirectory.mock.calls, [['/srv/workspace/docs/']]);
+});
+
+test('unsafe URL schemes remain sanitized by urlTransform', () => {
+  render(<Markdown>{'[点我](javascript:alert(1))'}</Markdown>);
+  const link = screen.getByText('点我');
+  assert.equal(link.getAttribute('href'), '');
+});

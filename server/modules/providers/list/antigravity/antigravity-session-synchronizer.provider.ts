@@ -1,6 +1,10 @@
+import fsSync from 'node:fs';
 import { access, readFile, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import Database from 'better-sqlite3';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { cleanAntigravityUserPrompt } from '@/modules/providers/list/antigravity/antigravity-items.provider.js';
@@ -18,6 +22,12 @@ import {
 type AntigravityHistoryEntry = {
   cwd?: string;
   title?: string;
+};
+
+type AntigravitySummaryDbRow = {
+  conversation_id: string | null;
+  title: string | null;
+  workspace_uris: string | null;
 };
 
 const VALID_CONVERSATION_DIR_PATTERN = /^[A-Za-z0-9._-]{1,120}$/;
@@ -38,14 +48,107 @@ function unwrapArgString(raw: unknown): string | undefined {
   return trimmed;
 }
 
+function isWithinDirectory(resolvedPath: string, directoryPath: string): boolean {
+  const normalizedDir = path.resolve(directoryPath);
+  return resolvedPath === normalizedDir || resolvedPath.startsWith(`${normalizedDir}${path.sep}`);
+}
+
 function isInternalOrTempPath(candidate: string, geminiRoot: string): boolean {
   const resolved = path.resolve(candidate);
-  const normalizedGemini = path.resolve(geminiRoot);
-  if (resolved === normalizedGemini || resolved.startsWith(`${normalizedGemini}${path.sep}`)) {
+  if (isWithinDirectory(resolved, geminiRoot)) {
     return true;
   }
-  const tmpDir = path.resolve(os.tmpdir());
-  return resolved === tmpDir || resolved.startsWith(`${tmpDir}${path.sep}`);
+  if (isWithinDirectory(resolved, path.join(os.homedir(), '.cloudcli'))) {
+    return true;
+  }
+  return isWithinDirectory(resolved, os.tmpdir());
+}
+
+function extractWorkspacePathFromUris(rawWorkspaceUris: unknown): string | undefined {
+  const raw = readOptionalString(rawWorkspaceUris);
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return undefined;
+    }
+    for (const item of parsed) {
+      const uri = readOptionalString(item);
+      if (!uri) {
+        continue;
+      }
+      if (uri.startsWith('file://')) {
+        try {
+          return fileURLToPath(uri);
+        } catch {
+          continue;
+        }
+      }
+      if (path.isAbsolute(uri)) {
+        return uri;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function readSummaryDbLookup(
+  dbPaths: string[],
+  targetSessionId?: string,
+): Map<string, AntigravityHistoryEntry> {
+  const map = new Map<string, AntigravityHistoryEntry>();
+  for (const dbPath of dbPaths) {
+    if (!fsSync.existsSync(dbPath)) {
+      continue;
+    }
+    let db: Database.Database | null = null;
+    try {
+      db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      const rows = (targetSessionId
+        ? db
+            .prepare(
+              'SELECT conversation_id, title, workspace_uris FROM conversation_summaries WHERE conversation_id = ? LIMIT 1',
+            )
+            .all(targetSessionId)
+        : db
+            .prepare('SELECT conversation_id, title, workspace_uris FROM conversation_summaries')
+            .all()) as AntigravitySummaryDbRow[];
+
+      for (const row of rows) {
+        const id = readOptionalString(row.conversation_id);
+        if (!id || map.has(id)) {
+          continue;
+        }
+        const cwd = extractWorkspacePathFromUris(row.workspace_uris);
+        const title = readOptionalString(row.title);
+        if (cwd || title) {
+          map.set(id, { cwd, title });
+        }
+      }
+    } catch {
+      // Optional SQLite index; older or brand-new installs may not have it yet.
+    } finally {
+      db?.close();
+    }
+  }
+  return map;
+}
+
+function mergeHistoryEntry(
+  primary?: AntigravityHistoryEntry,
+  fallback?: AntigravityHistoryEntry,
+): AntigravityHistoryEntry | undefined {
+  if (!primary && !fallback) {
+    return undefined;
+  }
+  return {
+    cwd: primary?.cwd ?? fallback?.cwd,
+    title: primary?.title ?? fallback?.title,
+  };
 }
 
 async function resolveProjectRootForCandidate(candidatePath: string): Promise<string | null> {
@@ -139,7 +242,16 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
     ];
   }
 
+  private getSummaryDbPaths(): string[] {
+    const geminiDir = this.getGeminiDir();
+    return [
+      path.join(geminiDir, 'antigravity-cli', 'conversation_summaries.db'),
+      path.join(geminiDir, 'antigravity', 'conversation_summaries.db'),
+    ];
+  }
+
   async synchronize(since?: Date): Promise<number> {
+    const summaryMap = readSummaryDbLookup(this.getSummaryDbPaths());
     const historyMap = await readHistoryLookup(path.join(this.getGeminiDir(), 'antigravity-cli', 'history.jsonl'));
     const seenSessionIds = new Set<string>();
     let processed = 0;
@@ -151,7 +263,8 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
           continue;
         }
         seenSessionIds.add(sessionId);
-        const synced = await this.upsertTranscript(sessionId, filePath, historyMap);
+        const historyEntry = mergeHistoryEntry(summaryMap.get(sessionId), historyMap.get(sessionId));
+        const synced = await this.upsertTranscript(sessionId, filePath, historyEntry);
         if (synced) {
           processed += 1;
         }
@@ -183,20 +296,22 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
       return null;
     }
 
+    const summaryMap = readSummaryDbLookup(this.getSummaryDbPaths(), sessionId);
     const historyMap = await readHistoryLookup(path.join(this.getGeminiDir(), 'antigravity-cli', 'history.jsonl'));
-    return this.upsertTranscript(sessionId, normalized, historyMap);
+    const historyEntry = mergeHistoryEntry(summaryMap.get(sessionId), historyMap.get(sessionId));
+    return this.upsertTranscript(sessionId, normalized, historyEntry);
   }
 
   private async upsertTranscript(
     sessionId: string,
     filePath: string,
-    historyMap: Map<string, AntigravityHistoryEntry>,
+    historyEntry?: AntigravityHistoryEntry,
   ): Promise<string | null> {
     if (sessionsDb.isProviderSessionSuperseded(sessionId, this.provider)) {
       return null;
     }
 
-    const parsed = await this.parseTranscriptMetadata(sessionId, filePath, historyMap.get(sessionId));
+    const parsed = await this.parseTranscriptMetadata(sessionId, filePath, historyEntry);
     if (!parsed) {
       return null;
     }
@@ -225,9 +340,19 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
       return null;
     }
 
+    const existing = sessionsDb.getSessionByProviderSessionId(sessionId)
+      ?? sessionsDb.getSessionById(sessionId);
+    const isAppOwnedSession = Boolean(existing && existing.session_id !== sessionId && existing.project_path);
+    const authoritativePath = historyEntry?.cwd ? normalizeProjectPath(historyEntry.cwd) : null;
+    // App-created sessions keep their chosen workspace; CLI-indexed sessions
+    // prefer Antigravity's own workspace index, then an already-recorded path,
+    // and only inspect tool-call file arguments as a last-resort fallback.
+    let projectPath: string | null = isAppOwnedSession
+      ? existing!.project_path
+      : (authoritativePath ?? existing?.project_path ?? null);
+
     const geminiDir = this.getGeminiDir();
     let firstPrompt = '';
-    let inferredPath: string | null = historyEntry?.cwd ? normalizeProjectPath(historyEntry.cwd) : null;
 
     for (const line of content.split('\n')) {
       const trimmed = line.trim();
@@ -248,7 +373,7 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
         firstPrompt = cleanAntigravityUserPrompt(step.content);
       }
 
-      if (!inferredPath && Array.isArray(step.tool_calls)) {
+      if (!projectPath && Array.isArray(step.tool_calls)) {
         for (const rawCall of step.tool_calls) {
           const call = readObjectRecord(rawCall);
           const args = readObjectRecord(call?.args);
@@ -261,20 +386,17 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
           }
           const resolvedRoot = await resolveProjectRootForCandidate(rawCandidate);
           if (resolvedRoot) {
-            inferredPath = resolvedRoot;
+            projectPath = resolvedRoot;
             break;
           }
         }
       }
 
-      if (firstPrompt && inferredPath) {
+      if (firstPrompt && projectPath) {
         break;
       }
     }
 
-    const existing = sessionsDb.getSessionByProviderSessionId(sessionId)
-      ?? sessionsDb.getSessionById(sessionId);
-    const projectPath = inferredPath ?? existing?.project_path ?? null;
     if (!projectPath) {
       return null;
     }

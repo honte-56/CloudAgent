@@ -97,23 +97,30 @@ export const sessionsDb = {
     if (superseded) return superseded.session_id;
     const createdAtValue = normalizeTimestamp(createdAt);
     const updatedAtValue = normalizeTimestamp(updatedAt);
+    const existing = db
+      .prepare(
+        `SELECT session_id, project_path FROM sessions
+         WHERE provider_session_id = ? AND provider = ?
+         LIMIT 1`
+      )
+      .get(providerSessionId, provider) as { session_id: string; project_path: string | null } | undefined;
+
     // Explicit directory changes override the historical cwd embedded in provider transcripts.
+    // App-created rows also keep the workspace chosen at creation time so cross-repo file reads
+    // inside a transcript never relocate an active conversation to another project.
     const explicitProject = db.prepare(`SELECT p.project_path FROM session_project_bindings b
       JOIN sessions s ON s.session_id = b.session_id JOIN projects p ON p.project_id = b.project_id
       WHERE s.provider_session_id = ? AND s.provider = ? LIMIT 1`).get(providerSessionId, provider) as { project_path: string } | undefined;
-    const normalizedProjectPath = explicitProject?.project_path ?? normalizeProjectPathForProvider(provider, projectPath);
+    const preservedAppProjectPath = existing && existing.session_id !== providerSessionId && existing.project_path
+      ? existing.project_path
+      : null;
+    const normalizedProjectPath = explicitProject?.project_path
+      ?? preservedAppProjectPath
+      ?? normalizeProjectPathForProvider(provider, projectPath);
 
     // First, ensure the project path is recorded in the projects table,
     // since it's a foreign key in the sessions table.
     projectsDb.createProjectPath(normalizedProjectPath);
-
-    const existing = db
-      .prepare(
-        `SELECT session_id FROM sessions
-         WHERE provider_session_id = ? AND provider = ?
-         LIMIT 1`
-      )
-      .get(providerSessionId, provider) as { session_id: string } | undefined;
 
     if (existing) {
       db.prepare(

@@ -358,6 +358,33 @@ const removeSessionFromProject = (project: Project, sessionIdToDelete: string): 
   return updatedProject;
 };
 
+const removeSessionAliasesFromProject = (project: Project, aliasIds: Set<string>): Project => {
+  const sessions = project.sessions ?? [];
+  if (sessions.length === 0 || aliasIds.size === 0) {
+    return project;
+  }
+
+  const nextSessions = sessions.filter((session) => !aliasIds.has(String(session.id)));
+  const removedCount = sessions.length - nextSessions.length;
+  if (removedCount === 0) {
+    return project;
+  }
+
+  const updatedProject: Project = {
+    ...project,
+    sessions: nextSessions,
+  };
+
+  const totalSessions = Math.max(0, Number(project.sessionMeta?.total ?? 0) - removedCount);
+  updatedProject.sessionMeta = {
+    ...project.sessionMeta,
+    total: totalSessions,
+    hasMore: countLoadedProjectSessions(updatedProject) < totalSessions,
+  };
+
+  return updatedProject;
+};
+
 // Writes a confirmed rename onto the matching sidebar row. Returns the same
 // project when it holds no such row, or the row already carries that title, so
 // the sidebar list does not re-render for projects the rename did not touch.
@@ -810,17 +837,24 @@ export function useProjectsState({
 
       setProjects((previousProjects) => {
         const targetProjectId = upsert.project?.projectId;
+        const aliasIds = getSessionAliasIds(upsert);
         const existingProject = previousProjects.find((project) =>
-          targetProjectId ? project.projectId === targetProjectId : getProjectSessions(project).some((session) => session.id === upsert.sessionId),
+          targetProjectId
+            ? project.projectId === targetProjectId
+            : getProjectSessions(project).some((session) => aliasIds.has(String(session.id))),
         );
 
         if (!existingProject) {
           // First session of a project this client has never seen: create the
-          // project entry from the event payload.
+          // project entry from the event payload and evict stale copies from
+          // any other project that previously held this session or its alias.
           if (!upsert.project) {
             return previousProjects;
           }
 
+          const cleanedProjects = previousProjects.map((project) =>
+            removeSessionAliasesFromProject(project, aliasIds),
+          );
           const newProject: Project = {
             projectId: upsert.project.projectId,
             path: upsert.project.path,
@@ -832,17 +866,34 @@ export function useProjectsState({
             sessionMeta: { hasMore: false, total: 0 },
           } as Project;
 
-          return [...previousProjects, upsertSessionIntoProject(newProject, upsert)];
+          return [...cleanedProjects, upsertSessionIntoProject(newProject, upsert)];
         }
 
-        const updatedProject = upsertSessionIntoProject(existingProject, upsert);
-        if (updatedProject === existingProject) {
-          return previousProjects;
-        }
+        let anyChanged = false;
+        const nextProjects = previousProjects.map((project) => {
+          if (project.projectId === existingProject.projectId) {
+            const updatedProject = upsertSessionIntoProject(existingProject, upsert);
+            if (updatedProject !== existingProject) {
+              anyChanged = true;
+            }
+            return updatedProject;
+          }
 
-        return previousProjects.map((project) =>
-          project.projectId === existingProject.projectId ? updatedProject : project,
-        );
+          // When the event names an authoritative owning project, evict matching
+          // session/alias rows from every other project so moving or merging a
+          // session never leaves one conversation listed under two projects.
+          if (targetProjectId) {
+            const cleanedProject = removeSessionAliasesFromProject(project, aliasIds);
+            if (cleanedProject !== project) {
+              anyChanged = true;
+            }
+            return cleanedProject;
+          }
+
+          return project;
+        });
+
+        return anyChanged ? nextProjects : previousProjects;
       });
 
       // Session-list changes belong to the sidebar's `projects` collection.

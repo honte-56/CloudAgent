@@ -190,3 +190,62 @@ test('an upsert for a session that is already canonical does not renavigate', as
   assert.equal(result.current.selectedSession?.id, APP_SESSION_ID);
   assert.deepEqual(navigate.mock.calls, []);
 });
+
+test('an upsert moving or merging a session into another project evicts its duplicate from the previous project', async () => {
+  respondWith([
+    {
+      projectId: 'project-bella',
+      path: '/repo/bella-live-clip',
+      fullPath: '/repo/bella-live-clip',
+      displayName: 'bella-live-clip',
+      isStarred: true,
+      sessions: [{ id: APP_SESSION_ID, summary: 'bella plugin plan' } as ProjectSession],
+      sessionMeta: { hasMore: false, total: 1 },
+    },
+    {
+      projectId: 'project-bili',
+      path: '/repo/BiliUploadAuto',
+      fullPath: '/repo/BiliUploadAuto',
+      displayName: 'BiliUploadAuto',
+      isStarred: true,
+      sessions: [{ id: PROVIDER_SESSION_ID, summary: 'stale cross-repo alias' } as ProjectSession],
+      sessionMeta: { hasMore: false, total: 1 },
+    },
+  ]);
+  const navigate = vi.fn();
+  const { result } = await renderProjectsState(navigate, APP_SESSION_ID);
+
+  await waitFor(() => {
+    assert.equal(result.current.projects.length, 2);
+  });
+
+  await act(async () => {
+    emit({
+      kind: 'session_upserted',
+      sessionId: APP_SESSION_ID,
+      providerSessionId: PROVIDER_SESSION_ID,
+      provider: 'antigravity',
+      session: {
+        id: APP_SESSION_ID,
+        summary: 'bella plugin plan',
+        messageCount: 0,
+        lastActivity: '2026-12-04T17:00:00.000Z',
+      },
+      project: {
+        projectId: 'project-bella',
+        path: '/repo/bella-live-clip',
+        fullPath: '/repo/bella-live-clip',
+        displayName: 'bella-live-clip',
+        isStarred: true,
+      },
+      timestamp: '2026-12-04T17:00:00.000Z',
+    });
+  });
+
+  const bella = result.current.projects.find((project) => project.projectId === 'project-bella');
+  const bili = result.current.projects.find((project) => project.projectId === 'project-bili');
+  assert.deepEqual((bella?.sessions ?? []).map((session) => session.id), [APP_SESSION_ID]);
+  assert.equal(bella?.sessionMeta?.total, 1);
+  assert.deepEqual(bili?.sessions ?? [], []);
+  assert.equal(bili?.sessionMeta?.total, 0);
+});

@@ -24,11 +24,13 @@ test('app sessions get the provider id assigned without creating a duplicate row
     sessionsDb.assignProviderSessionId('app-id-1', 'provider-xyz');
 
     // A later synchronizer pass that discovers the transcript on disk must
-    // update the app row in place instead of inserting a provider-keyed row.
+    // update the app row in place instead of inserting a provider-keyed row,
+    // and must keep the app session's chosen workspace even if transcript tool
+    // calls touched another repository.
     const returnedId = sessionsDb.createSession(
       'provider-xyz',
       'claude',
-      '/workspace/demo',
+      '/workspace/other-referenced-repo',
       'Synced Name',
       undefined,
       undefined,
@@ -40,6 +42,7 @@ test('app sessions get the provider id assigned without creating a duplicate row
 
     const row = sessionsDb.getSessionById('app-id-1');
     assert.equal(row?.provider_session_id, 'provider-xyz');
+    assert.equal(row?.project_path, '/workspace/demo');
     assert.equal(row?.jsonl_path, '/fake/path/provider-xyz.jsonl');
     assert.equal(row?.custom_name, 'Initial CloudAgent message');
   });

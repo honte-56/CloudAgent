@@ -3,7 +3,9 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import Database from 'better-sqlite3';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { AntigravitySessionSynchronizer } from '@/modules/providers/list/antigravity/antigravity-session-synchronizer.provider.js';
@@ -298,6 +300,111 @@ test('AntigravitySessionSynchronizer indexes CLI and desktop brain roots and ded
       assert.equal(desktopSession?.provider, 'antigravity');
       assert.equal(desktopSession?.custom_name, 'Inspect app.ts');
       assert.equal(desktopSession?.jsonl_path, desktopTranscript);
+    });
+  } finally {
+    restoreHome();
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('AntigravitySessionSynchronizer uses conversation_summaries.db workspace_uris and never relocates app sessions on cross-repo reads', { concurrency: false }, async () => {
+  const tempHome = await realpath(await mkdtemp(path.join(testDirectory, 'ag-cross-repo-fixture-')));
+  const primaryRepo = path.join(tempHome, 'bella-live-clip');
+  const referencedRepo = path.join(tempHome, 'BiliUploadAuto');
+  const cloudcliAssetPath = path.join(tempHome, '.cloudcli', 'assets', 'screenshot.png');
+
+  await mkdir(path.join(primaryRepo, '.git'), { recursive: true });
+  await mkdir(path.join(referencedRepo, '.git'), { recursive: true });
+  await mkdir(path.join(referencedRepo, 'src'), { recursive: true });
+  await mkdir(path.dirname(cloudcliAssetPath), { recursive: true });
+  await writeFile(path.join(referencedRepo, 'src', 'policy.py'), 'RULES = []', 'utf8');
+  await writeFile(cloudcliAssetPath, 'png', 'utf8');
+
+  const summarySessionId = 'conv-summary-primary';
+  const appNativeSessionId = 'conv-app-owned';
+  const summaryTranscript = path.join(
+    tempHome,
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    summarySessionId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  const appTranscript = path.join(
+    tempHome,
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    appNativeSessionId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  await mkdir(path.dirname(summaryTranscript), { recursive: true });
+  await mkdir(path.dirname(appTranscript), { recursive: true });
+
+  const crossRepoTranscript = [
+    JSON.stringify({
+      step_index: 0,
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: '2026-12-04T16:43:07.000Z',
+      content: '<USER_REQUEST>\nPlan plugin changes referencing BiliUploadAuto\n</USER_REQUEST>',
+    }),
+    JSON.stringify({
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-12-04T16:44:30.000Z',
+      tool_calls: [
+        { name: 'read_file', args: { Path: JSON.stringify(cloudcliAssetPath) } },
+        { name: 'read_file', args: { Path: JSON.stringify(path.join(referencedRepo, 'src', 'policy.py')) } },
+      ],
+    }),
+  ].join('\n');
+
+  await writeFile(summaryTranscript, crossRepoTranscript, 'utf8');
+  await writeFile(appTranscript, crossRepoTranscript, 'utf8');
+
+  const summaryDbPath = path.join(tempHome, '.gemini', 'antigravity-cli', 'conversation_summaries.db');
+  const summaryDb = new Database(summaryDbPath);
+  try {
+    summaryDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        workspace_uris TEXT NOT NULL
+      )
+    `);
+    summaryDb
+      .prepare('INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES (?, ?, ?)')
+      .run(summarySessionId, 'Plugin Modification Plan', JSON.stringify([pathToFileURL(primaryRepo).href]));
+  } finally {
+    summaryDb.close();
+  }
+
+  const restoreHome = patchHomeDir(tempHome);
+  try {
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-bella-1', 'antigravity', primaryRepo, 'Plan plugin changes');
+      sessionsDb.assignProviderSessionId('app-bella-1', appNativeSessionId);
+
+      const synchronizer = new AntigravitySessionSynchronizer();
+      await synchronizer.synchronize();
+
+      const fromSummaryDb = sessionsDb.getSessionById(summarySessionId);
+      assert.equal(fromSummaryDb?.project_path, primaryRepo);
+      assert.equal(fromSummaryDb?.custom_name, 'Plugin Modification Plan');
+
+      const appSession = sessionsDb.getSessionById('app-bella-1');
+      assert.equal(appSession?.project_path, primaryRepo);
+      assert.equal(appSession?.custom_name, 'Plan plugin changes');
+
+      await synchronizer.synchronizeFile(appTranscript);
+      assert.equal(sessionsDb.getSessionById('app-bella-1')?.project_path, primaryRepo);
     });
   } finally {
     restoreHome();

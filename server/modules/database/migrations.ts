@@ -458,6 +458,33 @@ const addSessionEffortColumn = (db: Database): void => {
 };
 
 /**
+ * Adds the `name_source` column that distinguishes initial prompt placeholders
+ * from provider-native titles, AI-generated titles, and manual user renames.
+ *
+ * Existing rows stay NULL so historical sessions are left untouched.
+ */
+const addSessionNameSourceColumn = (db: Database): void => {
+  const sessionsTableInfo = getTableInfo(db, 'sessions');
+  const columnNames = sessionsTableInfo.map((column) => column.name);
+
+  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'name_source', 'TEXT');
+};
+
+/**
+ * Adds the `git_branch` column recording the checked-out Git branch snapshot
+ * associated with each session's workspace.
+ *
+ * Existing rows stay NULL because historical branch checkouts cannot be
+ * reconstructed reliably from the current working tree.
+ */
+const addSessionGitBranchColumn = (db: Database): void => {
+  const sessionsTableInfo = getTableInfo(db, 'sessions');
+  const columnNames = sessionsTableInfo.map((column) => column.name);
+
+  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'git_branch', 'TEXT');
+};
+
+/**
  * Adds the reasoning-effort metadata columns to the custom-model library.
  *
  * Existing rows stay NULL on purpose: no effort levels were ever declared for
@@ -577,6 +604,8 @@ export const runMigrations = (db: Database) => {
     addProviderSessionIdMapping(db);
     addSessionModelColumn(db);
     addSessionEffortColumn(db);
+    addSessionNameSourceColumn(db);
+    addSessionGitBranchColumn(db);
     addForkedFromSessionIdColumn(db);
     ensureProjectsForSessionPaths(db);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);

@@ -157,12 +157,21 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
     const existingSession = sessionsDb.getSessionByProviderSessionId(sessionId)
       ?? sessionsDb.getSessionById(sessionId);
     const existingName = existingSession?.custom_name;
+    const isInitialPlaceholder = existingSession?.name_source === 'initial';
+    const providerTitle = readOptionalString(row.title);
 
     let nextName: string | undefined;
-    if (existingName && existingName !== fallbackTitle) {
+    let nextNameSource: 'provider' | null = null;
+    if (isInitialPlaceholder && providerTitle) {
+      nextName = providerTitle;
+      nextNameSource = 'provider';
+    } else if (existingName && existingName !== fallbackTitle) {
       nextName = existingName;
     } else {
-      nextName = readOptionalString(row.title) ?? this.readFirstUserText(db, sessionId);
+      nextName = providerTitle ?? this.readFirstUserText(db, sessionId);
+      if (providerTitle) {
+        nextNameSource = 'provider';
+      }
     }
 
     // OpenCode stores every session in one shared sqlite database, so jsonl_path
@@ -177,6 +186,9 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
       normalizeProviderTimestamp(row.time_created),
       normalizeProviderTimestamp(row.time_updated ?? row.time_created),
       null,
+      {
+        nameSource: nextNameSource,
+      },
     );
   }
 

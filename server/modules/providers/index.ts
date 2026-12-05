@@ -20,3 +20,11 @@ export { closeSessionsWatcher } from './services/sessions-watcher.service.js';
 
 // Server startup restores statusline preferences from the retired capture integration.
 export { removeClaudeStatuslineCapture } from './services/claude-statusline-cleanup.service.js';
+
+// scheduleFallbackTitleGeneration: used by the websocket module after a turn completes
+// to generate a fallback title via the configured lightweight API when needed.
+// testTitleGenerationApi: used by the settings module to validate lightweight API settings.
+export {
+  scheduleFallbackTitleGeneration,
+  testTitleGenerationApi,
+} from './services/session-title-generator.service.js';

@@ -739,6 +739,19 @@ export const api = {
         post('/api/settings/push/subscribe', subscription),
       unsubscribe: (endpoint: string) => post('/api/settings/push/unsubscribe', { endpoint }),
     },
+    titleGeneration: () => get('/api/settings/title-generation'),
+    updateTitleGeneration: (payload: {
+      enabled?: boolean;
+      baseUrl?: string;
+      model?: string;
+      apiKey?: string;
+      clearApiKey?: boolean;
+    }) => put('/api/settings/title-generation', payload),
+    testTitleGeneration: (payload: {
+      baseUrl?: string;
+      model?: string;
+      apiKey?: string;
+    }) => post('/api/settings/title-generation/test', payload),
 
     // Outbound webhook for run lifecycle events. `createSecret` is the only
     // response that ever carries the signing secret.

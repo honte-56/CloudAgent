@@ -325,6 +325,9 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
       timestamps.createdAt,
       timestamps.updatedAt,
       filePath,
+      {
+        nameSource: parsed.nameSource ?? null,
+      },
     );
   }
 
@@ -332,7 +335,7 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
     sessionId: string,
     filePath: string,
     historyEntry?: AntigravityHistoryEntry,
-  ): Promise<{ sessionId: string; projectPath: string; sessionName: string } | null> {
+  ): Promise<{ sessionId: string; projectPath: string; sessionName: string; nameSource?: 'provider' | 'initial' | null } | null> {
     let content: string;
     try {
       content = await readFile(filePath, 'utf8');
@@ -402,14 +405,27 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
     }
 
     const existingName = existing?.custom_name;
+    const isInitialPlaceholder = existing?.name_source === 'initial';
+    const providerTitle = historyEntry?.title?.trim() || undefined;
+
+    if (isInitialPlaceholder && providerTitle) {
+      return {
+        sessionId,
+        projectPath,
+        sessionName: normalizeSessionName(providerTitle, 'Antigravity Session'),
+        nameSource: 'provider',
+      };
+    }
+
     const sessionName = existingName && existingName !== 'Antigravity Session'
       ? existingName
-      : normalizeSessionName(historyEntry?.title ?? firstPrompt, 'Antigravity Session');
+      : normalizeSessionName(providerTitle ?? firstPrompt, 'Antigravity Session');
 
     return {
       sessionId,
       projectPath,
       sessionName,
+      nameSource: !existingName && providerTitle ? 'provider' : null,
     };
   }
 }

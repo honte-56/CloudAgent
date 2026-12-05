@@ -47,5 +47,8 @@ export function createSettingsRouter(
   router.post('/push/unsubscribe', respond((req) => service.unsubscribeFromPush(
     userId(req), req.body?.endpoint,
   )));
+  router.get('/title-generation', respond(() => service.getTitleGenerationSettings()));
+  router.put('/title-generation', respond((req) => service.updateTitleGenerationSettings(req.body ?? {})));
+  router.post('/title-generation/test', respond((req) => service.testTitleGenerationSettings(req.body ?? {})));
   return router;
 }

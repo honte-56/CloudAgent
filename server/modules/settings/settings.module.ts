@@ -1,5 +1,6 @@
 import {
   apiKeysDb,
+  appConfigDb,
   credentialsDb,
   notificationPreferencesDb,
   pushSubscriptionsDb,
@@ -9,6 +10,7 @@ import {
   getPublicKey,
   notifyUserIfEnabled,
 } from '@/modules/notifications/index.js';
+import { testTitleGenerationApi } from '@/modules/providers/index.js';
 
 import { createSettingsRouter } from './settings.routes.js';
 import { createSettingsService } from './settings.service.js';
@@ -44,6 +46,11 @@ const settingsService = createSettingsService({
     remove: (endpoint) => pushSubscriptionsDb.removeSubscription(endpoint),
   },
   getVapidPublicKey: getPublicKey,
+  titleGeneration: {
+    get: () => appConfigDb.getTitleGenerationSettings(),
+    save: (settings) => appConfigDb.setTitleGenerationSettings(settings),
+    test: (settings) => testTitleGenerationApi(settings),
+  },
 });
 
 /** Settings router assembled for the authenticated server mount. */

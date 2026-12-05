@@ -73,6 +73,10 @@ function SidebarSessionItem({
   const sessionView = createSessionViewModel(session, currentTime, t);
   const isSelected = selectedSession?.id === session.id;
   const compactSessionAge = formatCompactAge(sessionView.sessionTime, currentTime);
+  const gitBranch = typeof session.gitBranch === 'string' && session.gitBranch.trim()
+    ? session.gitBranch.trim()
+    : null;
+  const isDefaultBranch = gitBranch === 'main' || gitBranch === 'master';
   const [isMobileOptionsOpen, setIsMobileOptionsOpen] = useState(false);
   const showAttentionIndicator = needsAttention && !isSelected;
   // Background work takes the recent-activity dot's place: the session is
@@ -222,13 +226,29 @@ function SidebarSessionItem({
                   <span className="ml-auto flex-shrink-0 text-[11px] text-muted-foreground">{compactSessionAge}</span>
                 )}
               </div>
-              <div className="mt-0.5 flex items-center">
-                {sessionView.messageCount > 0 && (
-                  <Badge variant="secondary" className="px-1 py-0 text-xs">
-                    {sessionView.messageCount}
-                  </Badge>
-                )}
-              </div>
+              {(gitBranch || sessionView.messageCount > 0) && (
+                <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                  {gitBranch && (
+                    <span
+                      title={`Branch: ${gitBranch}`}
+                      className={cn(
+                        'inline-flex max-w-[140px] items-center gap-1 rounded px-1 py-0 text-[10px] leading-4',
+                        isDefaultBranch
+                          ? 'bg-muted/70 text-muted-foreground'
+                          : 'bg-primary/10 text-primary',
+                      )}
+                    >
+                      <GitBranch className="h-2.5 w-2.5 flex-shrink-0" aria-hidden="true" />
+                      <span className="truncate">{gitBranch}</span>
+                    </span>
+                  )}
+                  {sessionView.messageCount > 0 && (
+                    <Badge variant="secondary" className="px-1 py-0 text-xs">
+                      {sessionView.messageCount}
+                    </Badge>
+                  )}
+                </div>
+              )}
             </div>
 
             {!isSelecting && (
@@ -472,9 +492,25 @@ function SidebarSessionItem({
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 flex items-center">
-                {sessionView.messageCount > 0 && <Badge variant="secondary" className="px-1 py-0 text-xs">{sessionView.messageCount}</Badge>}
-              </div>
+              {(gitBranch || sessionView.messageCount > 0) && (
+                <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                  {gitBranch && (
+                    <span
+                      title={`Branch: ${gitBranch}`}
+                      className={cn(
+                        'inline-flex max-w-[140px] items-center gap-1 rounded px-1 py-0 text-[10px] leading-4',
+                        isDefaultBranch
+                          ? 'bg-muted/70 text-muted-foreground'
+                          : 'bg-primary/10 text-primary',
+                      )}
+                    >
+                      <GitBranch className="h-2.5 w-2.5 flex-shrink-0" aria-hidden="true" />
+                      <span className="truncate">{gitBranch}</span>
+                    </span>
+                  )}
+                  {sessionView.messageCount > 0 && <Badge variant="secondary" className="px-1 py-0 text-xs">{sessionView.messageCount}</Badge>}
+                </div>
+              )}
             </div>
           </div>
         </a>

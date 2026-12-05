@@ -1,9 +1,58 @@
+import type { TitleGenerationSettings } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 type ApiKeyRow = Record<string, unknown> & { api_key: string };
 type NotificationPreferences = Record<string, unknown> & {
   channels?: Record<string, unknown> & { webPush?: boolean };
 };
+
+type TitleGenerationSettingsView = {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+};
+
+function maskSecretKey(secret: string): string {
+  const trimmed = secret.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 8) {
+    return `${trimmed.slice(0, 2)}••••`;
+  }
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
+function toTitleGenerationSettingsView(settings: TitleGenerationSettings): TitleGenerationSettingsView {
+  return {
+    enabled: settings.enabled,
+    baseUrl: settings.baseUrl,
+    model: settings.model,
+    hasApiKey: Boolean(settings.apiKey),
+    apiKeyPreview: maskSecretKey(settings.apiKey),
+  };
+}
+
+function validateHttpUrl(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new AppError('Base URL must be a valid http(s) URL', {
+      code: 'INVALID_TITLE_API_URL',
+      statusCode: 400,
+    });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new AppError('Base URL must use http or https', {
+      code: 'INVALID_TITLE_API_URL',
+      statusCode: 400,
+    });
+  }
+  return trimmed;
+}
 
 type SettingsDependencies = {
   apiKeys: {
@@ -35,6 +84,11 @@ type SettingsDependencies = {
     remove(endpoint: string): void;
   };
   getVapidPublicKey(): string | null;
+  titleGeneration?: {
+    get(): TitleGenerationSettings;
+    save(settings: TitleGenerationSettings): TitleGenerationSettings;
+    test(settings: TitleGenerationSettings): Promise<{ title: string }>;
+  };
 };
 
 function requiredString(value: unknown, fieldName: string, code: string): string {
@@ -181,6 +235,99 @@ export function createSettingsService(dependencies: SettingsDependencies) {
         });
       }
       return { success: true };
+    },
+    getTitleGenerationSettings() {
+      const current = dependencies.titleGeneration?.get() ?? {
+        enabled: false,
+        baseUrl: '',
+        model: '',
+        apiKey: '',
+      };
+      return {
+        success: true,
+        settings: toTitleGenerationSettingsView(current),
+      };
+    },
+    updateTitleGenerationSettings(input: Record<string, unknown>) {
+      if (!dependencies.titleGeneration) {
+        throw new AppError('Title generation settings are unavailable', {
+          code: 'TITLE_GENERATION_UNAVAILABLE',
+          statusCode: 500,
+        });
+      }
+      const existing = dependencies.titleGeneration.get();
+      const enabled = typeof input.enabled === 'boolean' ? input.enabled : existing.enabled;
+      const baseUrl = typeof input.baseUrl === 'string'
+        ? validateHttpUrl(input.baseUrl)
+        : existing.baseUrl;
+      const model = typeof input.model === 'string'
+        ? input.model.trim()
+        : existing.model;
+      const clearApiKey = input.clearApiKey === true;
+      const apiKey = clearApiKey
+        ? ''
+        : (typeof input.apiKey === 'string' && input.apiKey.trim()
+            ? input.apiKey.trim()
+            : existing.apiKey);
+
+      if (enabled && (!baseUrl || !model || !apiKey)) {
+        throw new AppError('Base URL, model, and API key are required when automatic title generation is enabled', {
+          code: 'TITLE_GENERATION_CONFIG_INCOMPLETE',
+          statusCode: 400,
+        });
+      }
+
+      const saved = dependencies.titleGeneration.save({
+        enabled,
+        baseUrl,
+        model,
+        apiKey,
+      });
+      return {
+        success: true,
+        settings: toTitleGenerationSettingsView(saved),
+      };
+    },
+    async testTitleGenerationSettings(input: Record<string, unknown>) {
+      if (!dependencies.titleGeneration) {
+        throw new AppError('Title generation settings are unavailable', {
+          code: 'TITLE_GENERATION_UNAVAILABLE',
+          statusCode: 500,
+        });
+      }
+      const existing = dependencies.titleGeneration.get();
+      const baseUrl = typeof input.baseUrl === 'string'
+        ? validateHttpUrl(input.baseUrl)
+        : existing.baseUrl;
+      const model = typeof input.model === 'string'
+        ? input.model.trim()
+        : existing.model;
+      const apiKey = typeof input.apiKey === 'string' && input.apiKey.trim()
+        ? input.apiKey.trim()
+        : existing.apiKey;
+
+      if (!baseUrl || !model || !apiKey) {
+        throw new AppError('Base URL, model, and API key are required to test title generation', {
+          code: 'TITLE_GENERATION_CONFIG_INCOMPLETE',
+          statusCode: 400,
+        });
+      }
+
+      try {
+        const result = await dependencies.titleGeneration.test({
+          enabled: true,
+          baseUrl,
+          model,
+          apiKey,
+        });
+        return { success: true, title: result.title };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Connection test failed';
+        throw new AppError(message, {
+          code: 'TITLE_GENERATION_TEST_FAILED',
+          statusCode: 502,
+        });
+      }
     },
   };
 }

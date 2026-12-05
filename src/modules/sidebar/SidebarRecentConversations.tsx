@@ -1,4 +1,4 @@
-import { Loader2, MessageSquare } from 'lucide-react';
+import { GitBranch, Loader2, MessageSquare } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
 
@@ -176,6 +176,23 @@ export default function SidebarRecentConversations({
                   </span>
                   <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] leading-3 text-muted-foreground">
                     <span className="truncate">{conversation.projectDisplayName}</span>
+                    {conversation.gitBranch && (
+                      <>
+                        <span className="flex-shrink-0 text-muted-foreground/40">·</span>
+                        <span
+                          title={`Branch: ${conversation.gitBranch}`}
+                          className={cn(
+                            'inline-flex max-w-[100px] flex-shrink-0 items-center gap-0.5 rounded px-1 py-0 text-[10px] leading-3.5',
+                            conversation.gitBranch === 'main' || conversation.gitBranch === 'master'
+                              ? 'bg-muted/70 text-muted-foreground'
+                              : 'bg-primary/10 text-primary',
+                          )}
+                        >
+                          <GitBranch className="h-2.5 w-2.5 flex-shrink-0" aria-hidden="true" />
+                          <span className="truncate">{conversation.gitBranch}</span>
+                        </span>
+                      </>
+                    )}
                     {isProcessing ? (
                       <>
                         <span className="flex-shrink-0 text-muted-foreground/40">·</span>

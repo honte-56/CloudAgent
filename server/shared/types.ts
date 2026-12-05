@@ -274,6 +274,33 @@ export type SessionUpsertedProject = {
 };
 
 /**
+ * Tracks where a session's stored `custom_name` came from so automatic title
+ * upgrades can replace an initial placeholder without clobbering manual user
+ * renames or legacy rows.
+ *
+ * - `initial`: derived synchronously from the first prompt when the app creates
+ *   a session; eligible for automatic upgrade by `provider` or `ai`.
+ * - `provider`: extracted from a provider-native title source (e.g. Claude
+ *   `ai-title`/`custom-title`, Antigravity summary DB, OpenCode session title).
+ * - `ai`: generated asynchronously by CloudCLI's lightweight title-generation
+ *   API as a fallback when no provider-native title was produced.
+ * - `user`: explicitly renamed by the user; never overwritten automatically.
+ */
+export type SessionNameSource = 'initial' | 'provider' | 'ai' | 'user';
+
+/**
+ * Persisted configuration for CloudCLI's lightweight OpenAI-compatible API
+ * used as a fallback to summarize session titles when a provider does not
+ * produce one natively.
+ */
+export type TitleGenerationSettings = {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+};
+
+/**
  * The `session_upserted` sidebar delta, built only by
  * `modules/websocket/services/session-upsert-broadcast.service.ts`.
  *
@@ -295,6 +322,7 @@ export type SessionUpsertedEvent = {
     summary: string;
     messageCount: number;
     lastActivity: string;
+    gitBranch: string | null;
   };
   project: SessionUpsertedProject | null;
   timestamp: string;

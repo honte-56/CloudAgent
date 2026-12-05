@@ -9,6 +9,16 @@
 import crypto from 'crypto';
 
 import { getConnection } from '@/modules/database/connection.js';
+import type { TitleGenerationSettings } from '@/shared/types.js';
+
+const TITLE_GENERATION_CONFIG_KEY = 'title_generation_settings';
+
+const DEFAULT_TITLE_GENERATION_SETTINGS: TitleGenerationSettings = {
+  enabled: false,
+  baseUrl: '',
+  model: '',
+  apiKey: '',
+};
 
 // ---------------------------------------------------------------------------
 // Queries
@@ -35,6 +45,40 @@ export const appConfigDb = {
     db.prepare(
       'INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
     ).run(key, value);
+  },
+
+  /**
+   * Returns the persisted configuration for the lightweight fallback title
+   * generation API, falling back to safe defaults when unset or malformed.
+   */
+  getTitleGenerationSettings(): TitleGenerationSettings {
+    const raw = appConfigDb.get(TITLE_GENERATION_CONFIG_KEY);
+    if (!raw) {
+      return { ...DEFAULT_TITLE_GENERATION_SETTINGS };
+    }
+    try {
+      const parsed = JSON.parse(raw) as Partial<TitleGenerationSettings>;
+      return {
+        enabled: Boolean(parsed.enabled),
+        baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl.trim() : '',
+        model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
+        apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
+      };
+    } catch {
+      return { ...DEFAULT_TITLE_GENERATION_SETTINGS };
+    }
+  },
+
+  /** Persists the lightweight fallback title generation API configuration. */
+  setTitleGenerationSettings(settings: TitleGenerationSettings): TitleGenerationSettings {
+    const normalized: TitleGenerationSettings = {
+      enabled: Boolean(settings.enabled),
+      baseUrl: settings.baseUrl.trim(),
+      model: settings.model.trim(),
+      apiKey: settings.apiKey.trim(),
+    };
+    appConfigDb.set(TITLE_GENERATION_CONFIG_KEY, JSON.stringify(normalized));
+    return normalized;
   },
 
   /**

@@ -16,7 +16,7 @@ import type {
   NormalizedMessage,
   WorkflowAgentActivity,
 } from '@/shared/types.js';
-import { AppError, sliceTailPage } from '@/shared/utils.js';
+import { AppError, readWorkspaceGitBranchSync, sliceTailPage } from '@/shared/utils.js';
 
 /**
  * One session the running-sessions poll reports as busy.
@@ -57,6 +57,7 @@ type ArchivedSessionListItem = {
   projectPath: string | null;
   projectDisplayName: string;
   sessionTitle: string;
+  gitBranch: string | null;
   createdAt: string | null;
   updatedAt: string | null;
   lastActivity: string | null;
@@ -65,7 +66,7 @@ type ArchivedSessionListItem = {
 
 type RecentSessionListItem = Pick<
   ArchivedSessionListItem,
-  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity'
+  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'gitBranch' | 'lastActivity'
 >;
 
 type RecentSessionsPage = {
@@ -79,6 +80,7 @@ type SessionDetails = {
   sessionId: string;
   provider: LLMProvider;
   summary: string;
+  gitBranch: string | null;
   createdAt: string | null;
   updatedAt: string | null;
   lastActivity: string | null;
@@ -93,11 +95,72 @@ type SessionDetails = {
   } | null;
 };
 
-const MAX_CLOUDCLI_SESSION_NAME_WORDS = 4;
+const MAX_INITIAL_SESSION_NAME_VISUAL_WIDTH = 36;
 
+const RUNTIME_CONTEXT_BLOCK_REGEX = /<cloudcli_runtime_context>[\s\S]*?<\/cloudcli_runtime_context>/gi;
+const FENCED_CODE_BLOCK_REGEX = /```[\s\S]*?```/g;
+const LEADING_MARKDOWN_REGEX = /^(?:[#>\-*+]+\s+|\d+\.\s+)+/;
+const COURTESY_PREFIX_REGEX = /^(?:(?:你好|您好|嗨|哈喽|请问|麻烦你?|请帮我|帮我看一下|帮我看看|帮我查一下|帮我|帮忙)[，,：:\s]*|(?:hi|hello|hey|please\s+(?:help\s+me\s+)?|can\s+you\s+|could\s+you\s+)[,:\s]*)+/i;
+
+function getCharacterVisualWidth(char: string): number {
+  const codePoint = char.codePointAt(0) ?? 0;
+  return codePoint > 0x2e7f ? 2 : 1;
+}
+
+function truncateByVisualWidth(text: string, maxWidth: number): string {
+  const chars = Array.from(text);
+  let width = 0;
+  let lastWordBreakIndex = -1;
+  let hasWideChar = false;
+
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index]!;
+    const charWidth = getCharacterVisualWidth(char);
+    if (charWidth > 1) {
+      hasWideChar = true;
+    }
+    const nextWidth = width + charWidth;
+    if (nextWidth > maxWidth) {
+      // For space-delimited Latin text, prefer breaking at the last word boundary
+      // when it keeps at least half the budget so words are not awkwardly sliced.
+      const sliceEnd = !hasWideChar && lastWordBreakIndex >= Math.floor(index * 0.5)
+        ? lastWordBreakIndex
+        : index;
+      const truncated = chars.slice(0, sliceEnd).join('').trimEnd();
+      return truncated ? `${truncated}…` : `${chars.slice(0, index).join('')}…`;
+    }
+    width = nextWidth;
+    if (char === ' ') {
+      lastWordBreakIndex = index;
+    }
+  }
+
+  return text;
+}
+
+/**
+ * Cleans and shortens the first user message into a readable placeholder title
+ * before provider-native or AI-generated titles become available.
+ */
 function buildCloudCliSessionName(initialMessage: string): string {
-  const words = initialMessage.trim().split(/\s+/).filter(Boolean);
-  return words.slice(0, MAX_CLOUDCLI_SESSION_NAME_WORDS).join(' ') || 'Untitled Session';
+  const withoutBlocks = initialMessage
+    .replace(RUNTIME_CONTEXT_BLOCK_REGEX, ' ')
+    .replace(FENCED_CODE_BLOCK_REGEX, ' ')
+    .replace(/`([^`]+)`/g, '$1');
+
+  const firstMeaningfulLine = withoutBlocks
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(LEADING_MARKDOWN_REGEX, '').trim())
+    .find(Boolean) ?? '';
+
+  const collapsed = firstMeaningfulLine.replace(/\s+/g, ' ').trim();
+  if (!collapsed) {
+    return 'Untitled Session';
+  }
+
+  const stripped = collapsed.replace(COURTESY_PREFIX_REGEX, '').trim();
+  const candidate = stripped || collapsed;
+  return truncateByVisualWidth(candidate, MAX_INITIAL_SESSION_NAME_VISUAL_WIDTH) || 'Untitled Session';
 }
 
 /**
@@ -235,6 +298,7 @@ export const sessionsService = {
         projectId: project?.project_id ?? null,
         projectDisplayName: resolveProjectDisplayName(projectPath, project?.custom_project_name),
         sessionTitle: session.custom_name?.trim() || session.session_id,
+        gitBranch: session.git_branch ?? null,
         lastActivity: session.updated_at ?? session.created_at ?? null,
       };
     });
@@ -300,7 +364,11 @@ export const sessionsService = {
 
     const sessionId = randomUUID();
     const sessionName = buildCloudCliSessionName(initialMessage);
-    sessionsDb.createAppSession(sessionId, provider, normalizedProjectPath, sessionName);
+    const gitBranch = readWorkspaceGitBranchSync(normalizedProjectPath);
+    sessionsDb.createAppSession(sessionId, provider, normalizedProjectPath, sessionName, {
+      nameSource: 'initial',
+      gitBranch,
+    });
 
     return {
       sessionId,
@@ -648,6 +716,7 @@ export const sessionsService = {
       sessionId: session.session_id,
       provider: session.provider as LLMProvider,
       summary: session.custom_name?.trim() || '',
+      gitBranch: session.git_branch ?? null,
       createdAt: session.created_at ?? null,
       updatedAt: session.updated_at ?? null,
       lastActivity: session.updated_at ?? session.created_at ?? null,
@@ -691,6 +760,7 @@ export const sessionsService = {
         projectPath,
         projectDisplayName: resolveProjectDisplayName(projectPath, project?.custom_project_name),
         sessionTitle: session.custom_name?.trim() || session.session_id,
+        gitBranch: session.git_branch ?? null,
         createdAt: session.created_at ?? null,
         updatedAt: session.updated_at ?? null,
         lastActivity: session.updated_at ?? session.created_at ?? null,

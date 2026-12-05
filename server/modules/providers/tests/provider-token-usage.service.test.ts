@@ -20,6 +20,8 @@ function createSessionRow(overrides: Record<string, unknown> = {}) {
     project_path: null,
     jsonl_path: null,
     custom_name: null,
+    name_source: null,
+    git_branch: null,
     model: null,
     effort: null,
     forked_from_session_id: null,

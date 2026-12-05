@@ -6,6 +6,7 @@ import { useCredentialsSettings } from '@/modules/settings/hooks/useCredentialsS
 import ApiKeysSection from '@/modules/settings/tabs/api-settings/sections/ApiKeysSection';
 import GithubCredentialsSection from '@/modules/settings/tabs/api-settings/sections/GithubCredentialsSection';
 import NewApiKeyAlert from '@/modules/settings/tabs/api-settings/sections/NewApiKeyAlert';
+import TitleGenerationApiSection from '@/modules/settings/tabs/api-settings/sections/TitleGenerationApiSection';
 
 /** Rendered by Settings for the "api" tab, managing CloudCLI API keys and GitHub credentials. */
 export default function CredentialsSettingsTab({ projects = [] }: { projects?: AgentSettingsProject[] }) {
@@ -59,6 +60,8 @@ export default function CredentialsSettingsTab({ projects = [] }: { projects?: A
           onDismiss={dismissNewlyCreatedKey}
         />
       )}
+
+      <TitleGenerationApiSection />
 
       <ApiKeysSection
         apiKeys={apiKeys}

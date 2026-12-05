@@ -42,19 +42,36 @@ test('provider session id returns the mapped native id', { concurrency: false },
   });
 });
 
-test('app session names use at most four whole words from the initial message', { concurrency: false }, async () => {
+test('app session names clean prompt noise and truncate by visual width', { concurrency: false }, async () => {
   await withIsolatedDatabase(() => {
     const result = sessionsService.createAppSession(
       'codex',
       '/tmp/session-name-project',
-      '  supercalifragilisticexpialidocious\nsecond   third fourth fifth  ',
+      '<cloudcli_runtime_context>ignored</cloudcli_runtime_context>\n# 请帮我修复登录接口返回 401 的问题并且补充回归测试用例\n```ts\nconsole.log(1)\n```',
     );
 
-    assert.equal(result.sessionName, 'supercalifragilisticexpialidocious second third fourth');
-    assert.equal(
-      sessionsDb.getSessionById(result.sessionId)?.custom_name,
-      'supercalifragilisticexpialidocious second third fourth',
-    );
+    assert.equal(result.sessionName, '修复登录接口返回 401 的问题并且补充…');
+    const row = sessionsDb.getSessionById(result.sessionId);
+    assert.equal(row?.custom_name, '修复登录接口返回 401 的问题并且补充…');
+    assert.equal(row?.name_source, 'initial');
+  });
+});
+
+test('app sessions record the checked-out Git branch snapshot from workspace HEAD', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), 'session-branch-repo-'));
+    try {
+      await mkdir(path.join(repoDir, '.git'), { recursive: true });
+      await writeFile(path.join(repoDir, '.git', 'HEAD'), 'ref: refs/heads/feat/session-titles\n');
+
+      const result = sessionsService.createAppSession('codex', repoDir, 'Optimize session titles');
+      const row = sessionsDb.getSessionById(result.sessionId);
+      assert.equal(row?.git_branch, 'feat/session-titles');
+      assert.equal(sessionsService.getSessionDetailsById(result.sessionId).gitBranch, 'feat/session-titles');
+      assert.equal(sessionsService.listRecentSessions(10, 0).conversations[0]?.gitBranch, 'feat/session-titles');
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -123,6 +140,7 @@ test('recent sessions map project metadata and preserve database pagination', { 
         projectId: project?.project_id ?? null,
         projectDisplayName: 'Recent Project',
         sessionTitle: 'Newer conversation',
+        gitBranch: null,
         lastActivity: '2026-08-01T11:00:00.000Z',
       }],
       total: 2,

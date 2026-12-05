@@ -1,5 +1,6 @@
 import { getConnection } from '@/modules/database/connection.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
+import type { SessionNameSource } from '@/shared/types.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
 
 type SessionRow = {
@@ -9,6 +10,10 @@ type SessionRow = {
   project_path: string | null;
   jsonl_path: string | null;
   custom_name: string | null;
+  /** Origin of `custom_name`; NULL for legacy rows so they keep existing behavior. */
+  name_source: SessionNameSource | null;
+  /** Snapshot of the workspace's Git branch when the session was created or last ran. */
+  git_branch: string | null;
   /** Model this session runs with; NULL until the app records one for it. */
   model: string | null;
   /** Reasoning effort this session runs with; NULL until the app records one. */
@@ -26,7 +31,7 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, model, effort, forked_from_session_id, isArchived, created_at, updated_at';
+  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_source, git_branch, model, effort, forked_from_session_id, isArchived, created_at, updated_at';
 
 const SQLITE_UTC_TIMESTAMP_REGEX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
@@ -87,7 +92,11 @@ export const sessionsDb = {
     customName?: string,
     createdAt?: string,
     updatedAt?: string,
-    jsonlPath?: string | null
+    jsonlPath?: string | null,
+    options?: {
+      nameSource?: SessionNameSource | null;
+      gitBranch?: string | null;
+    }
   ): string {
     const db = getConnection();
     // Check at persistence time too: a scan may have started before a replay
@@ -97,6 +106,8 @@ export const sessionsDb = {
     if (superseded) return superseded.session_id;
     const createdAtValue = normalizeTimestamp(createdAt);
     const updatedAtValue = normalizeTimestamp(updatedAt);
+    const incomingNameSource = options?.nameSource ?? null;
+    const incomingGitBranch = options?.gitBranch?.trim() || null;
     const existing = db
       .prepare(
         `SELECT session_id, project_path FROM sessions
@@ -130,9 +141,19 @@ export const sessionsDb = {
            project_path = ?,
            jsonl_path = ?,
            isArchived = CASE WHEN ? IS NULL OR julianday(?) > julianday(updated_at) THEN 0 ELSE isArchived END,
+           git_branch = COALESCE(?, git_branch),
            custom_name = CASE
+             WHEN name_source = 'user' THEN custom_name
+             WHEN name_source = 'initial' AND ? IS NOT NULL AND ? = 'provider' THEN ?
              WHEN session_id <> provider_session_id AND custom_name IS NOT NULL THEN custom_name
              ELSE COALESCE(?, custom_name)
+           END,
+           name_source = CASE
+             WHEN name_source = 'user' THEN 'user'
+             WHEN name_source = 'initial' AND ? IS NOT NULL AND ? = 'provider' THEN 'provider'
+             WHEN session_id <> provider_session_id AND custom_name IS NOT NULL THEN name_source
+             WHEN ? IS NOT NULL AND ? IS NOT NULL THEN ?
+             ELSE name_source
            END
          WHERE session_id = ?`
       ).run(
@@ -142,7 +163,16 @@ export const sessionsDb = {
         jsonlPath ?? null,
         updatedAtValue,
         updatedAtValue,
+        incomingGitBranch,
         customName ?? null,
+        incomingNameSource,
+        customName ?? null,
+        customName ?? null,
+        customName ?? null,
+        incomingNameSource,
+        customName ?? null,
+        incomingNameSource,
+        incomingNameSource,
         existing.session_id
       );
 
@@ -153,8 +183,8 @@ export const sessionsDb = {
     // keyed by the provider-native id for both columns. The ON CONFLICT path
     // covers legacy rows that predate the provider_session_id mapping.
     db.prepare(
-      `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, project_path, jsonl_path, isArchived, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+      `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, name_source, git_branch, project_path, jsonl_path, isArchived, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
        ON CONFLICT(session_id) DO UPDATE SET
          provider = excluded.provider,
          provider_session_id = excluded.provider_session_id,
@@ -162,16 +192,32 @@ export const sessionsDb = {
          project_path = excluded.project_path,
          jsonl_path = excluded.jsonl_path,
          isArchived = CASE WHEN ? IS NULL OR julianday(excluded.updated_at) > julianday(sessions.updated_at) THEN 0 ELSE sessions.isArchived END,
+         git_branch = COALESCE(excluded.git_branch, sessions.git_branch),
          custom_name = CASE
+           WHEN sessions.name_source = 'user' THEN sessions.custom_name
+           WHEN sessions.name_source = 'initial' AND excluded.custom_name IS NOT NULL AND excluded.name_source = 'provider'
+             THEN excluded.custom_name
            WHEN sessions.session_id <> sessions.provider_session_id AND sessions.custom_name IS NOT NULL
              THEN sessions.custom_name
            ELSE COALESCE(excluded.custom_name, sessions.custom_name)
+         END,
+         name_source = CASE
+           WHEN sessions.name_source = 'user' THEN 'user'
+           WHEN sessions.name_source = 'initial' AND excluded.custom_name IS NOT NULL AND excluded.name_source = 'provider'
+             THEN 'provider'
+           WHEN sessions.session_id <> sessions.provider_session_id AND sessions.custom_name IS NOT NULL
+             THEN sessions.name_source
+           WHEN excluded.custom_name IS NOT NULL AND excluded.name_source IS NOT NULL
+             THEN excluded.name_source
+           ELSE sessions.name_source
          END`
     ).run(
       providerSessionId,
       provider,
       providerSessionId,
       customName ?? null,
+      customName ? incomingNameSource : null,
+      incomingGitBranch,
       normalizedProjectPath,
       jsonlPath ?? null,
       createdAtValue,
@@ -196,6 +242,10 @@ export const sessionsDb = {
     provider: string,
     projectPath: string,
     customName?: string,
+    options?: {
+      nameSource?: SessionNameSource | null;
+      gitBranch?: string | null;
+    },
   ): string {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPathForProvider(provider, projectPath);
@@ -203,9 +253,16 @@ export const sessionsDb = {
     projectsDb.createProjectPath(normalizedProjectPath);
 
     db.prepare(
-      `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, project_path, jsonl_path, isArchived, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, NULL, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
-    ).run(sessionId, provider, customName ?? null, normalizedProjectPath);
+      `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, name_source, git_branch, project_path, jsonl_path, isArchived, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, NULL, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+    ).run(
+      sessionId,
+      provider,
+      customName ?? null,
+      options?.nameSource ?? null,
+      options?.gitBranch?.trim() || null,
+      normalizedProjectPath
+    );
 
     return sessionId;
   },
@@ -310,9 +367,29 @@ export const sessionsDb = {
       });
       // Never keep the old transcript under a new id. If the watcher has not
       // seen the new file yet, leave it unset until its next index event.
-      db.prepare(`UPDATE sessions SET provider_session_id = ?, jsonl_path = ?,
-        custom_name = COALESCE(custom_name, ?), updated_at = CURRENT_TIMESTAMP WHERE session_id = ?`)
-        .run(providerSessionId, duplicate?.jsonl_path ?? (changing ? null : current.jsonl_path), duplicate?.custom_name ?? null, sessionId);
+      const adoptDuplicateProviderTitle =
+        current.name_source === 'initial'
+        && duplicate?.name_source === 'provider'
+        && Boolean(duplicate.custom_name?.trim());
+      db.prepare(`UPDATE sessions SET
+        provider_session_id = ?,
+        jsonl_path = ?,
+        custom_name = CASE WHEN ? = 1 THEN ? ELSE COALESCE(custom_name, ?) END,
+        name_source = CASE WHEN ? = 1 THEN 'provider' ELSE COALESCE(name_source, ?) END,
+        git_branch = COALESCE(git_branch, ?),
+        updated_at = CURRENT_TIMESTAMP
+        WHERE session_id = ?`)
+        .run(
+          providerSessionId,
+          duplicate?.jsonl_path ?? (changing ? null : current.jsonl_path),
+          adoptDuplicateProviderTitle ? 1 : 0,
+          duplicate?.custom_name ?? null,
+          duplicate?.custom_name ?? null,
+          adoptDuplicateProviderTitle ? 1 : 0,
+          duplicate?.name_source ?? null,
+          duplicate?.git_branch ?? null,
+          sessionId
+        );
     });
 
     merge();
@@ -466,13 +543,50 @@ export const sessionsDb = {
     ).run(effort, sessionId);
   },
 
-  updateSessionCustomName(sessionId: string, customName: string): void {
+  updateSessionCustomName(
+    sessionId: string,
+    customName: string,
+    nameSource: SessionNameSource = 'user',
+  ): void {
     const db = getConnection();
     db.prepare(
       `UPDATE sessions
-       SET custom_name = ?
+       SET custom_name = ?,
+           name_source = ?
        WHERE session_id = ?`
-    ).run(customName, sessionId);
+    ).run(customName, nameSource, sessionId);
+  },
+
+  /**
+   * Atomically upgrades a session's title only when it is still an initial
+   * placeholder (or unset). Manual user renames and already-upgraded titles
+   * are never overwritten.
+   */
+  updateSessionTitleIfUnlocked(
+    sessionId: string,
+    customName: string,
+    nameSource: 'provider' | 'ai',
+  ): boolean {
+    const db = getConnection();
+    const result = db.prepare(
+      `UPDATE sessions
+       SET custom_name = ?,
+           name_source = ?
+       WHERE session_id = ?
+         AND (name_source = 'initial' OR custom_name IS NULL)`
+    ).run(customName, nameSource, sessionId);
+    return result.changes > 0;
+  },
+
+  /** Records the workspace Git branch snapshot associated with a session. */
+  setSessionGitBranch(sessionId: string, gitBranch: string | null): void {
+    const db = getConnection();
+    const normalizedBranch = gitBranch?.trim() || null;
+    db.prepare(
+      `UPDATE sessions
+       SET git_branch = ?
+       WHERE session_id = ?`
+    ).run(normalizedBranch, sessionId);
   },
 
   getSessionById(sessionId: string): SessionRow | null {

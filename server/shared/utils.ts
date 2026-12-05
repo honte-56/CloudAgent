@@ -1795,3 +1795,55 @@ export function filterChatAttachments(
     }
   });
 }
+
+// ---------------------------
+//----------------- GIT WORKSPACE METADATA UTILITIES ------------
+/**
+ * Reads the checked-out Git branch name for a workspace directory without
+ * spawning a subprocess.
+ *
+ * Walks upward from `projectPath` looking for a `.git` directory or a worktree
+ * `.git` pointer file (`gitdir: ...`), then parses its `HEAD` file. Returns
+ * `null` when the path is not inside a Git repository, cannot be read, or is in
+ * a detached HEAD state.
+ */
+export function readWorkspaceGitBranchSync(projectPath: string | null | undefined): string | null {
+  const trimmed = typeof projectPath === 'string' ? projectPath.trim() : '';
+  if (!trimmed) {
+    return null;
+  }
+
+  let currentDir = path.resolve(trimmed);
+  for (let depth = 0; depth < 25; depth += 1) {
+    const dotGitPath = path.join(currentDir, '.git');
+    try {
+      const statResult = fs.statSync(dotGitPath);
+      let gitDir: string | null = null;
+      if (statResult.isDirectory()) {
+        gitDir = dotGitPath;
+      } else if (statResult.isFile()) {
+        const pointer = fs.readFileSync(dotGitPath, 'utf8').trim();
+        const match = /^gitdir:\s*(.+)$/i.exec(pointer);
+        if (match?.[1]) {
+          gitDir = path.resolve(currentDir, match[1].trim());
+        }
+      }
+
+      if (gitDir) {
+        const headContent = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+        const refMatch = /^ref:\s*refs\/heads\/(.+)$/.exec(headContent);
+        return refMatch?.[1]?.trim() || null;
+      }
+    } catch {
+      // Not at this level; continue walking up toward filesystem root.
+    }
+
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) {
+      break;
+    }
+    currentDir = parentDir;
+  }
+
+  return null;
+}

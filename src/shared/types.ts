@@ -106,6 +106,7 @@ export type ProjectSession = {
   title?: string;
   summary?: string;
   name?: string;
+  gitBranch?: string | null;
   createdAt?: string;
   created_at?: string;
   updated_at?: string;
@@ -1714,6 +1715,7 @@ export type ArchivedSessionListItem = {
   projectPath: string | null;
   projectDisplayName: string;
   sessionTitle: string;
+  gitBranch?: string | null;
   createdAt: string | null;
   updatedAt: string | null;
   lastActivity: string | null;
@@ -1723,8 +1725,19 @@ export type ArchivedSessionListItem = {
 /** The subset of archived-session fields needed to render a recent-conversations row and reopen the session it points at. */
 export type RecentConversationListItem = Pick<
   ArchivedSessionListItem,
-  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity'
+  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'gitBranch' | 'lastActivity'
 >;
+
+// ---------------------------
+//----------------- TITLE GENERATION SETTINGS TYPES ------------
+/** Masked server view of the lightweight OpenAI-compatible title generation API settings. */
+export type TitleGenerationSettingsView = {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+};
 
 /**
  * The rename the sidebar currently has open, if any.

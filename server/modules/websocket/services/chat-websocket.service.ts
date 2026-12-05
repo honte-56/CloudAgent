@@ -3,9 +3,14 @@ import { retainAttachmentUploads } from '@/modules/assets/index.js';
 import type { WebSocket } from 'ws';
 
 import { sessionsDb } from '@/modules/database/index.js';
-import { providerModelsService, sessionsService } from '@/modules/providers/index.js';
+import {
+  providerModelsService,
+  scheduleFallbackTitleGeneration,
+  sessionsService,
+} from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { acknowledgeChatSend, withChatReceipt } from '@/modules/websocket/services/chat-receipts.service.js';
+import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import {
   isImageAttachmentDescriptor,
@@ -21,7 +26,30 @@ import type {
   ProviderRunReservation,
   SessionExecutionOwner,
 } from '@/shared/types.js';
-import { filterChatAttachments, parseIncomingJsonObject } from '@/shared/utils.js';
+import {
+  filterChatAttachments,
+  parseIncomingJsonObject,
+  readWorkspaceGitBranchSync,
+} from '@/shared/utils.js';
+
+function extractAssistantPreviewFromEvents(events: Array<{ kind?: string; text?: unknown }>): string {
+  const chunks: string[] = [];
+  let totalLength = 0;
+  for (const event of events) {
+    if (event.kind !== 'text' && event.kind !== 'delta') {
+      continue;
+    }
+    if (typeof event.text !== 'string' || !event.text) {
+      continue;
+    }
+    chunks.push(event.text);
+    totalLength += event.text.length;
+    if (totalLength >= 600) {
+      break;
+    }
+  }
+  return chunks.join('').trim().slice(0, 600);
+}
 
 // One cancellation per run, shared by repeated Stop requests and dispatch
 // cleanup. Weak keys keep a cancelled run's outcome from affecting later runs.
@@ -274,9 +302,11 @@ async function dispatchRun(
   }
 
   let failure: string | null = null;
+  let turnUserMessage = '';
   try {
     const clientOptions = (data.options ?? {}) as AnyRecord;
     const command = typeof data.content === 'string' ? data.content : '';
+    turnUserMessage = command;
 
     // Record what this turn runs with so reopening the session later restores the
     // same model and reasoning effort, and so the resume path has a
@@ -347,6 +377,30 @@ async function dispatchRun(
       );
     } else {
       chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1 });
+    }
+
+    if (!failure && !abort) {
+      const latestSession = sessionsDb.getSessionById(sessionId);
+      if (latestSession?.project_path) {
+        const latestBranch = readWorkspaceGitBranchSync(latestSession.project_path);
+        if (latestBranch && latestBranch !== latestSession.git_branch) {
+          sessionsDb.setSessionGitBranch(sessionId, latestBranch);
+          void broadcastSessionUpserted(sessionId).catch(() => undefined);
+        }
+      }
+
+      if (turnUserMessage.trim()) {
+        const turnEvents = chatRunRegistry.replayEvents(sessionId, run.turnStartSeq) as Array<{
+          kind?: string;
+          text?: unknown;
+        }>;
+        scheduleFallbackTitleGeneration({
+          sessionId,
+          provider,
+          userMessage: turnUserMessage,
+          assistantPreview: extractAssistantPreviewFromEvents(turnEvents),
+        });
+      }
     }
   }
 

@@ -48,6 +48,7 @@ async function buildSessionUpsertedEvent(
     session: {
       id: row.session_id,
       summary: row.custom_name || '',
+      gitBranch: row.git_branch ?? null,
       messageCount: 0,
       lastActivity: row.updated_at ?? row.created_at ?? new Date().toISOString(),
     },

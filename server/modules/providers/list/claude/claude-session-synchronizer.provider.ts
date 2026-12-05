@@ -12,10 +12,14 @@ import {
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 
+import type { SessionNameSource } from '@/shared/types.js';
+
 type ParsedSession = {
   sessionId: string;
   projectPath: string;
   sessionName?: string;
+  nameSource?: SessionNameSource | null;
+  gitBranch?: string | null;
 };
 
 /**
@@ -72,7 +76,11 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
         parsed.sessionName,
         timestamps.createdAt,
         timestamps.updatedAt,
-        filePath
+        filePath,
+        {
+          nameSource: parsed.nameSource ?? null,
+          gitBranch: parsed.gitBranch ?? null,
+        }
       );
       processed += 1;
     }
@@ -105,7 +113,11 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       parsed.sessionName,
       timestamps.createdAt,
       timestamps.updatedAt,
-      filePath
+      filePath,
+      {
+        nameSource: parsed.nameSource ?? null,
+        gitBranch: parsed.gitBranch ?? null,
+      }
     );
   }
 
@@ -120,6 +132,9 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       const data = rawData as Record<string, unknown>;
       const sessionId = typeof data.sessionId === 'string' ? data.sessionId : undefined;
       const projectPath = typeof data.cwd === 'string' ? data.cwd : undefined;
+      const gitBranch = typeof data.gitBranch === 'string' && data.gitBranch.trim()
+        ? data.gitBranch.trim()
+        : null;
 
       if (!sessionId || !projectPath) {
         return null;
@@ -128,6 +143,7 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       return {
         sessionId,
         projectPath,
+        gitBranch,
       };
     });
 
@@ -140,21 +156,40 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     const existingSession = sessionsDb.getSessionByProviderSessionId(parsed.sessionId)
       ?? sessionsDb.getSessionById(parsed.sessionId);
     const existingSessionName = existingSession?.custom_name;
-    if (existingSessionName && existingSessionName !== 'Untitled Claude Session') {
+    const isInitialPlaceholder = existingSession?.name_source === 'initial';
+
+    if (existingSessionName && existingSessionName !== 'Untitled Claude Session' && !isInitialPlaceholder) {
       return {
         ...parsed,
         sessionName: normalizeSessionName(existingSessionName, 'Untitled Claude Session'),
+        nameSource: existingSession?.name_source ?? null,
       };
     }
 
-    let sessionName = await this.extractSessionTitle(filePath, parsed.sessionId);
-    if (!sessionName) {
-      sessionName = nameMap.get(parsed.sessionId);
+    const extracted = await this.extractSessionTitle(filePath, parsed.sessionId);
+    if (isInitialPlaceholder) {
+      // Only upgrade an app initial placeholder when Claude produced an explicit
+      // custom-title or ai-title; never overwrite it with raw last-prompt text.
+      if (extracted?.isNativeTitle) {
+        return {
+          ...parsed,
+          sessionName: normalizeSessionName(extracted.title, 'Untitled Claude Session'),
+          nameSource: 'provider',
+        };
+      }
+      return {
+        ...parsed,
+        sessionName: normalizeSessionName(existingSessionName ?? undefined, 'Untitled Claude Session'),
+        nameSource: 'initial',
+      };
     }
+
+    const sessionName = extracted?.title ?? nameMap.get(parsed.sessionId);
 
     return {
       ...parsed,
       sessionName: normalizeSessionName(sessionName, 'Untitled Claude Session'),
+      nameSource: extracted?.isNativeTitle ? 'provider' : null,
     };
   }
 
@@ -171,7 +206,7 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
   private async extractSessionTitle(
     filePath: string,
     sessionId: string
-  ): Promise<string | undefined> {
+  ): Promise<{ title: string; isNativeTitle: boolean } | undefined> {
     try {
       const content = await readFile(filePath, 'utf8');
       const lines = content.split(/\r?\n/);
@@ -219,7 +254,15 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
         }
       }
 
-      return foundCustomTitle || foundAiTitle || foundLastPrompt;
+      if (foundCustomTitle) {
+        return { title: foundCustomTitle, isNativeTitle: true };
+      }
+      if (foundAiTitle) {
+        return { title: foundAiTitle, isNativeTitle: true };
+      }
+      if (foundLastPrompt) {
+        return { title: foundLastPrompt, isNativeTitle: false };
+      }
     } catch {
       // Ignore missing/unreadable files so sync can continue.
     }

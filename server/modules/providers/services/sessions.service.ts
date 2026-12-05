@@ -5,6 +5,7 @@ import path from 'node:path';
 import { projectsDb, sessionsDb, chatEventsDb } from '@/modules/database/index.js';
 import { broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { cleanupAntigravityCheckpointsForSession } from '@/modules/providers/list/antigravity/antigravity-checkpoints.service.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
 import { sessionExecutionService } from '@/modules/providers/services/session-execution.service.js';
@@ -826,6 +827,9 @@ export const sessionsService = {
       }
     }
 
+    if (session.provider === 'antigravity') {
+      await cleanupAntigravityCheckpointsForSession(sessionId);
+    }
     sessionsDb.clearSupersededProviderSessions(sessionId);
     const deleted = sessionsDb.deleteSessionById(sessionId);
     if (!deleted) {

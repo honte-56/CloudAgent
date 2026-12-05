@@ -5,6 +5,7 @@ import type { WebSocket } from 'ws';
 import { sessionsDb } from '@/modules/database/index.js';
 import {
   providerModelsService,
+  scheduleAntigravityTurnCheckpoint,
   scheduleFallbackTitleGeneration,
   sessionsService,
 } from '@/modules/providers/index.js';
@@ -400,6 +401,10 @@ async function dispatchRun(
           userMessage: turnUserMessage,
           assistantPreview: extractAssistantPreviewFromEvents(turnEvents),
         });
+      }
+
+      if (provider === 'antigravity') {
+        scheduleAntigravityTurnCheckpoint(sessionId);
       }
     }
   }

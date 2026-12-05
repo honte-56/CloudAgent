@@ -523,9 +523,9 @@ function ChatInterface({
               // offered when the session is idle — a half-truncated transcript with
               // a live stream writing into it is not recoverable.
               onEditMessage={supportsMessageEditing && !isProcessing ? beginEditMessage : undefined}
-              // Mid-transcript message forking requires cut-point support (the same capability
-              // as message editing). Whole-session-only forkers like Antigravity expose fork in the sidebar.
-              onForkFromMessage={supportsSessionForking && supportsMessageEditing ? handleForkFromMessage : undefined}
+              // Mid-transcript message forking is only exposed for providers with native
+              // cut-point forks (Claude, Codex); Antigravity forks whole sessions from the sidebar.
+              onForkFromMessage={supportsSessionForking && provider !== 'antigravity' ? handleForkFromMessage : undefined}
               onLoadFullTranscript={loadFullTranscript}
             />
           </TranscriptSessionContext.Provider>

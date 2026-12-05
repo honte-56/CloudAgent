@@ -28,3 +28,7 @@ export {
   scheduleFallbackTitleGeneration,
   testTitleGenerationApi,
 } from './services/session-title-generator.service.js';
+
+// scheduleAntigravityTurnCheckpoint: used by the websocket module after an Antigravity turn
+// completes to capture a hidden ACP fork checkpoint for message editing.
+export { scheduleAntigravityTurnCheckpoint } from './list/antigravity/antigravity-checkpoints.service.js';

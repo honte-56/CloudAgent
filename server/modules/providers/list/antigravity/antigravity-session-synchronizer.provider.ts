@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import Database from 'better-sqlite3';
 
-import { sessionsDb } from '@/modules/database/index.js';
+import { antigravityCheckpointsDb, sessionsDb } from '@/modules/database/index.js';
 import { cleanAntigravityUserPrompt } from '@/modules/providers/list/antigravity/antigravity-items.provider.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 import type { AnyRecord } from '@/shared/types.js';
@@ -307,7 +307,10 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
     filePath: string,
     historyEntry?: AntigravityHistoryEntry,
   ): Promise<string | null> {
-    if (sessionsDb.isProviderSessionSuperseded(sessionId, this.provider)) {
+    if (
+      sessionsDb.isProviderSessionSuperseded(sessionId, this.provider)
+      || antigravityCheckpointsDb.isCheckpointProviderSession(sessionId)
+    ) {
       return null;
     }
 

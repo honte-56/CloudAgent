@@ -132,9 +132,9 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsTokenUsage: true,
     supportsEffort: true,
     effortLevels: ['low', 'medium', 'high', 'xhigh'],
-    // ACP `session/fork` clones the full conversation into an independent session;
-    // mid-transcript rewind/edit is not exposed by `agy acp` yet.
-    supportsMessageEditing: false,
+    // ACP `session/fork` backs whole-session forking as well as hidden pre-turn
+    // checkpoints used to rewind and edit recent user messages.
+    supportsMessageEditing: true,
     supportsSessionForking: true,
   },
 };

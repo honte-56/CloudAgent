@@ -613,6 +613,17 @@ export const runMigrations = (db: Database) => {
       session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
       project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE
     )`);
+    db.exec(`CREATE TABLE IF NOT EXISTS antigravity_edit_checkpoints (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+      turn_ordinal INTEGER NOT NULL,
+      checkpoint_provider_session_id TEXT NOT NULL,
+      checkpoint_jsonl_path TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(session_id, turn_ordinal)
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_antigravity_edit_checkpoints_session ON antigravity_edit_checkpoints(session_id, turn_ordinal)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_antigravity_edit_checkpoints_provider_id ON antigravity_edit_checkpoints(checkpoint_provider_session_id)');
 
     db.exec('CREATE INDEX IF NOT EXISTS idx_session_ids_lookup ON sessions(session_id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_provider_session_id ON sessions(provider_session_id)');

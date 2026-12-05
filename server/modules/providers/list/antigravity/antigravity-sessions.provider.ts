@@ -2,7 +2,12 @@ import { access, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { sessionsDb } from '@/modules/database/index.js';
+import { antigravityCheckpointsDb, sessionsDb } from '@/modules/database/index.js';
+import {
+  cleanupAntigravityCheckpointArtifacts,
+  cleanupAntigravityCheckpointsForSession,
+} from '@/modules/providers/list/antigravity/antigravity-checkpoints.service.js';
+import { AntigravityForkProvider } from '@/modules/providers/list/antigravity/antigravity-fork.provider.js';
 import {
   cleanAntigravityUserPrompt,
   normalizeAntigravityToolCall,
@@ -15,6 +20,7 @@ import type {
   NormalizedMessage,
 } from '@/shared/index.js';
 import {
+  AppError,
   createNormalizedMessage,
   generateMessageId,
   normalizeProviderTimestamp,
@@ -28,6 +34,23 @@ import {
 } from '@/shared/index.js';
 
 const PROVIDER = 'antigravity';
+const ANTIGRAVITY_TURN_ANCHOR_PREFIX = 'agy-turn:';
+
+function formatAntigravityTurnAnchor(turnOrdinal: number): string {
+  return `${ANTIGRAVITY_TURN_ANCHOR_PREFIX}${turnOrdinal}`;
+}
+
+function parseAntigravityTurnAnchor(anchorId: string): number | null {
+  if (!anchorId.startsWith(ANTIGRAVITY_TURN_ANCHOR_PREFIX)) {
+    return null;
+  }
+  const raw = anchorId.slice(ANTIGRAVITY_TURN_ANCHOR_PREFIX.length);
+  if (!/^\d+$/.test(raw)) {
+    return null;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
 
 export type AntigravityTokenUsageSnapshot = {
   used: number;
@@ -144,12 +167,17 @@ export function summarizeAntigravityTokenUsageFromContent(
   };
 }
 
-function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
+function parseAntigravityTranscriptSteps(
+  content: string,
+  sessionId: string,
+  editableTurnOrdinals: ReadonlySet<number> = new Set(),
+): {
   messages: NormalizedMessage[];
   tokenUsage?: AntigravityTokenUsageSnapshot;
 } {
   const messages: NormalizedMessage[] = [];
   const pendingToolCalls: NormalizedMessage[] = [];
+  let userTurnOrdinal = 0;
 
   for (const line of content.split('\n')) {
     const trimmed = line.trim();
@@ -176,6 +204,9 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
       const parsedImages = parseImagesInputTag(cleaned);
       const parsedFiles = parseFilesInputTag(parsedImages.text);
       if (parsedFiles.text || parsedImages.attachments.length > 0 || parsedFiles.attachments.length > 0) {
+        const currentTurnOrdinal = userTurnOrdinal;
+        userTurnOrdinal += 1;
+        const canEditTurn = currentTurnOrdinal === 0 || editableTurnOrdinals.has(currentTurnOrdinal);
         messages.push(createNormalizedMessage({
           id: `antigravity:${sessionId}:step:${stepIndex}:user`,
           sessionId,
@@ -184,6 +215,7 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
           kind: 'text',
           role: 'user',
           content: parsedFiles.text,
+          ...(canEditTurn ? { transcriptAnchorId: formatAntigravityTurnAnchor(currentTurnOrdinal) } : {}),
           ...(parsedImages.attachments.length > 0 ? { images: parsedImages.attachments } : {}),
           ...(parsedFiles.attachments.length > 0 ? { files: parsedFiles.attachments } : {}),
         }));
@@ -294,6 +326,10 @@ function parseAntigravityTranscriptSteps(content: string, sessionId: string): {
  * and load unified Antigravity brain JSONL session history.
  */
 export class AntigravitySessionsProvider implements IProviderSessions {
+  constructor(
+    private readonly forkProvider: Pick<AntigravityForkProvider, 'forkSession'> = new AntigravityForkProvider(),
+  ) {}
+
   normalizeMessage(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
     const raw = readObjectRecord(rawMessage);
     if (!raw) {
@@ -390,7 +426,17 @@ export class AntigravitySessionsProvider implements IProviderSessions {
 
     try {
       const content = await readFile(transcriptPath, 'utf8');
-      const { messages: allMessages, tokenUsage } = parseAntigravityTranscriptSteps(content, sessionId);
+      let editableTurnOrdinals: ReadonlySet<number> = new Set();
+      try {
+        editableTurnOrdinals = antigravityCheckpointsDb.listTurnOrdinalsForSession(sessionId);
+      } catch {
+        editableTurnOrdinals = new Set();
+      }
+      const { messages: allMessages, tokenUsage } = parseAntigravityTranscriptSteps(
+        content,
+        sessionId,
+        editableTurnOrdinals,
+      );
       const total = allMessages.length;
 
       if (normalizedLimit === 0) {
@@ -424,5 +470,103 @@ export class AntigravitySessionsProvider implements IProviderSessions {
         limit: normalizedLimit,
       };
     }
+  }
+
+  async resolveEditAnchor(
+    sessionId: string,
+    anchorId: string,
+  ): Promise<{ found: boolean; resumeThroughId: string | null }> {
+    const turnOrdinal = parseAntigravityTurnAnchor(anchorId);
+    if (turnOrdinal === null) {
+      return { found: false, resumeThroughId: null };
+    }
+
+    const session = sessionsDb.getSessionById(sessionId);
+    if (!session?.provider_session_id) {
+      return { found: false, resumeThroughId: null };
+    }
+
+    // Turn 0 is the first prompt: editing it detaches and starts a fresh ACP session.
+    if (turnOrdinal === 0) {
+      return { found: true, resumeThroughId: null };
+    }
+
+    const checkpoint = antigravityCheckpointsDb.getBySessionAndTurn(sessionId, turnOrdinal);
+    if (!checkpoint) {
+      return { found: false, resumeThroughId: null };
+    }
+
+    return {
+      found: true,
+      resumeThroughId: formatAntigravityTurnAnchor(turnOrdinal),
+    };
+  }
+
+  /**
+   * Rewinds an Antigravity conversation to the hidden pre-turn ACP checkpoint
+   * captured before the edited message, supersedes the abandoned provider
+   * session, and cleans up checkpoints for turns after the cut point.
+   */
+  async rewindSession(sessionId: string, keepThroughId: string | null): Promise<void> {
+    const session = sessionsDb.getSessionById(sessionId);
+    const supersededProviderId = session?.provider_session_id;
+    if (!session || !supersededProviderId) {
+      throw new AppError('This session has not produced a transcript yet.', {
+        code: 'EDIT_SOURCE_NOT_READY',
+        statusCode: 409,
+      });
+    }
+
+    if (keepThroughId === null) {
+      sessionsDb.markProviderSessionSuperseded({
+        providerSessionId: supersededProviderId,
+        provider: PROVIDER,
+        sessionId,
+        jsonlPath: session.jsonl_path ?? null,
+      });
+      await cleanupAntigravityCheckpointsForSession(sessionId);
+      sessionsDb.detachProviderSession(sessionId);
+      return;
+    }
+
+    const turnOrdinal = parseAntigravityTurnAnchor(keepThroughId);
+    if (turnOrdinal === null || turnOrdinal === 0) {
+      throw new AppError('Invalid Antigravity edit checkpoint anchor.', {
+        code: 'EDIT_CHECKPOINT_INVALID',
+        statusCode: 400,
+      });
+    }
+
+    const checkpoint = antigravityCheckpointsDb.getBySessionAndTurn(sessionId, turnOrdinal);
+    if (!checkpoint) {
+      throw new AppError('该消息的编辑检查点已过期或不存在，无法回退编辑。', {
+        code: 'EDIT_CHECKPOINT_NOT_FOUND',
+        statusCode: 409,
+      });
+    }
+
+    // Fork from the saved checkpoint so the checkpoint itself stays intact in
+    // case the user wants to edit this same turn again later.
+    const forked = await this.forkProvider.forkSession({
+      providerSessionId: checkpoint.checkpoint_provider_session_id,
+      jsonlPath: checkpoint.checkpoint_jsonl_path ?? '',
+      projectPath: session.project_path ?? '',
+    });
+
+    sessionsDb.markProviderSessionSuperseded({
+      providerSessionId: supersededProviderId,
+      provider: PROVIDER,
+      sessionId,
+      jsonlPath: session.jsonl_path ?? null,
+    });
+    const discarded = antigravityCheckpointsDb.deleteAfterTurn(sessionId, turnOrdinal);
+    if (discarded.length > 0) {
+      void cleanupAntigravityCheckpointArtifacts(discarded);
+    }
+
+    sessionsDb.repointSessionToProviderSession(sessionId, {
+      providerSessionId: forked.providerSessionId,
+      jsonlPath: forked.jsonlPath,
+    });
   }
 }

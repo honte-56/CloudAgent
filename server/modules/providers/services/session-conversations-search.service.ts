@@ -7,9 +7,10 @@ import { rgPath } from '@vscode/ripgrep';
 
 import { isClaudeNonTurnMessageRow, stripAnsiSequences } from '@/shared/utils.js';
 import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { cleanAntigravityUserPrompt } from '@/modules/providers/list/antigravity/antigravity-items.provider.js';
 
 type AnyRecord = Record<string, any>;
-type SearchableProvider = 'claude' | 'codex';
+type SearchableProvider = 'claude' | 'codex' | 'antigravity';
 
 type SearchSnippetHighlight = {
   start: number;
@@ -93,7 +94,7 @@ type ProjectBucket = {
   sessions: SearchableSessionRow[];
 };
 
-const SUPPORTED_PROVIDERS = new Set<SearchableProvider>(['claude', 'codex']);
+const SUPPORTED_PROVIDERS = new Set<SearchableProvider>(['claude', 'codex', 'antigravity']);
 const MAX_MATCHES_PER_SESSION = 2;
 const RIPGREP_FILE_CHUNK_SIZE = 40;
 const RIPGREP_CHUNK_CONCURRENCY = 6;
@@ -538,7 +539,13 @@ function normalizeSearchableSessions(rows: SessionRepositoryRow[]): SearchableSe
       continue;
     }
 
-    const absoluteJsonlPath = path.resolve(rawJsonlPath);
+    let absoluteJsonlPath = path.resolve(rawJsonlPath);
+    if (provider === 'antigravity' && path.basename(absoluteJsonlPath) === 'transcript.jsonl') {
+      const fullSibling = path.join(path.dirname(absoluteJsonlPath), 'transcript_full.jsonl');
+      if (fsSync.existsSync(fullSibling)) {
+        absoluteJsonlPath = fullSibling;
+      }
+    }
     if (!fsSync.existsSync(absoluteJsonlPath)) {
       continue;
     }
@@ -1126,6 +1133,107 @@ async function parseCodexSessionMatches(
   };
 }
 
+async function parseAntigravitySessionMatches(
+  session: SearchableSessionRow,
+  runtime: SearchRuntime,
+): Promise<SessionConversationResult | null> {
+  const matches: SessionConversationMatch[] = [];
+  const seenMessageFingerprints = new Set<string>();
+  let latestUserMessageText = '';
+
+  let targetPath = session.jsonl_path;
+  if (path.basename(targetPath) === 'transcript.jsonl') {
+    const fullSibling = path.join(path.dirname(targetPath), 'transcript_full.jsonl');
+    if (fsSync.existsSync(fullSibling)) {
+      targetPath = fullSibling;
+    }
+  }
+
+  try {
+    const stream = fsSync.createReadStream(targetPath, { encoding: 'utf8' });
+    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+
+    for await (const line of rl) {
+      if (runtime.isAborted() || runtime.totalMatches >= runtime.limit) {
+        rl.close();
+        stream.destroy();
+        break;
+      }
+      if (matches.length >= MAX_MATCHES_PER_SESSION) {
+        rl.close();
+        stream.destroy();
+        break;
+      }
+
+      const trimmed = line.trim();
+      if (!trimmed) {
+        continue;
+      }
+
+      let entry: AnyRecord;
+      try {
+        entry = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+
+      let role: string | null = null;
+      let text = '';
+      if (entry.type === 'USER_INPUT' && typeof entry.content === 'string') {
+        role = 'user';
+        text = cleanAntigravityUserPrompt(entry.content);
+      } else if (entry.source === 'MODEL') {
+        const modelText = typeof entry.content === 'string'
+          ? entry.content
+          : (typeof entry.text === 'string' ? entry.text : '');
+        if (modelText.trim()) {
+          role = 'assistant';
+          text = stripAnsiSequences(modelText).trim();
+        }
+      }
+
+      if (!text || !role) {
+        continue;
+      }
+      if (role === 'user') {
+        latestUserMessageText = text;
+      }
+
+      const fingerprint = `${role}:${text.trim().toLowerCase()}`;
+      if (seenMessageFingerprints.has(fingerprint)) {
+        continue;
+      }
+      seenMessageFingerprints.add(fingerprint);
+
+      if (!runtime.matchesQuery(text)) {
+        continue;
+      }
+
+      const { snippet, highlights } = runtime.buildSnippet(text);
+      addSessionMatch(runtime, matches, {
+        role,
+        snippet,
+        highlights,
+        timestamp: entry.timestamp ? String(entry.timestamp) : null,
+        provider: 'antigravity',
+      });
+    }
+  } catch {
+    return null;
+  }
+
+  if (matches.length === 0) {
+    return null;
+  }
+
+  return {
+    sessionId: session.session_id,
+    provider: 'antigravity',
+    sessionSummary: toSummaryText(session.custom_name, latestUserMessageText, 'Antigravity Session'),
+    matches,
+  };
+}
+
 async function parseSessionMatches(
   session: SearchableSessionRow,
   runtime: SearchRuntime,
@@ -1135,6 +1243,9 @@ async function parseSessionMatches(
   }
   if (session.provider === 'codex') {
     return parseCodexSessionMatches(session, runtime);
+  }
+  if (session.provider === 'antigravity') {
+    return parseAntigravitySessionMatches(session, runtime);
   }
   return null;
 }

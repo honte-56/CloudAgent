@@ -19,6 +19,7 @@ type GitRouterDependencies = {
   resolveProjectAuthentication?: typeof import('@/modules/github-auth/index.js').resolveProjectGithubAuthentication;
   queryClaude: ProviderRunFunction;
   queryCursor: ProviderRunFunction;
+  queryAntigravity?: ProviderRunFunction;
 };
 
 /** Creates Git routes around explicit repository, filesystem, subprocess, and AI adapters. */
@@ -28,6 +29,7 @@ const spawn = dependencies.spawnProcess;
 const projectsDb = { getProjectPathById: dependencies.resolveProjectPathById };
 const queryClaudeSDK = dependencies.queryClaude;
 const spawnCursor = dependencies.queryCursor;
+const queryAntigravity = dependencies.queryAntigravity;
 const router = express.Router();
 const COMMIT_DIFF_CHARACTER_LIMIT = 500_000;
 
@@ -1058,8 +1060,8 @@ router.post('/generate-commit-message', async (req, res) => {
   }
 
   // Validate provider
-  if (!['claude', 'cursor'].includes(provider)) {
-    return res.status(400).json({ error: 'provider must be "claude" or "cursor"' });
+  if (!['claude', 'cursor', 'antigravity'].includes(provider)) {
+    return res.status(400).json({ error: 'provider must be "claude", "cursor", or "antigravity"' });
   }
 
   try {
@@ -1176,6 +1178,10 @@ Generate the commit message:`;
             console.log('✅ Cursor output:', parsed.output.substring(0, 100));
             responseText += parsed.output;
           }
+          // Normalized delta/text events (Antigravity and other normalized runtimes)
+          else if ((parsed.kind === 'delta' || (parsed.kind === 'text' && parsed.role === 'assistant')) && typeof parsed.content === 'string') {
+            responseText += parsed.content;
+          }
           // Also handle direct text messages
           else if (parsed.type === 'text' && parsed.text) {
             console.log('✅ Direct text:', parsed.text.substring(0, 100));
@@ -1204,6 +1210,15 @@ Generate the commit message:`;
       await spawnCursor(prompt, {
         cwd: projectPath,
         skipPermissions: true
+      }, writer);
+    } else if (provider === 'antigravity') {
+      if (!queryAntigravity) {
+        throw new Error('Antigravity runner is not configured');
+      }
+      await queryAntigravity(prompt, {
+        cwd: projectPath,
+        permissionMode: 'bypassPermissions',
+        unattended: true,
       }, writer);
     }
 

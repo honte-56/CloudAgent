@@ -94,6 +94,7 @@ const queryAntigravity = providerRuntimeService.getRunner('antigravity');
 const gitRoutes = createGitModule({
     queryClaude,
     queryCursor,
+    queryAntigravity,
 });
 const agentRoutes = createAgentModule({
     queryClaude,

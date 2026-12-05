@@ -407,27 +407,37 @@ export const sessionsService = {
     }
 
     // A session that has never run has no transcript to copy, so there is
-    // nothing a fork of it could resume from.
-    if (!source.provider_session_id || !source.jsonl_path) {
+    // nothing a fork of it could resume from. Antigravity forks via ACP RPC by
+    // provider_session_id even before its log mirror path is indexed.
+    if (!source.provider_session_id || (!source.jsonl_path && provider !== 'antigravity')) {
       throw new AppError('This session has not produced a transcript yet.', {
         code: 'FORK_SOURCE_NOT_READY',
         statusCode: 409,
       });
     }
 
-    const history = await sessionsService.fetchHistory(sessionId, { limit: null });
-    const forkPoints = history.messages.filter(message => message.forkAnchorId);
     let forkAnchorId = options.upToAnchorId;
-    if (forkAnchorId) {
-      const selected = history.messages.find(message => message.forkAnchorId === forkAnchorId || message.transcriptAnchorId === forkAnchorId);
-      if (!selected?.forkAnchorId) {
-        throw new AppError('该位置尚未形成完整回复，请等待本轮结束后再创建分支。', { code: 'FORK_POINT_NOT_READY', statusCode: 409 });
+    if (provider === 'antigravity') {
+      if (forkAnchorId) {
+        throw new AppError('Antigravity 目前仅支持从侧边栏分支整个会话，暂不支持从中间消息截断分支。', {
+          code: 'FORK_POINT_NOT_SUPPORTED',
+          statusCode: 409,
+        });
       }
-      forkAnchorId = selected.forkAnchorId;
-    } else if (forkPoints.length) {
-      forkAnchorId = forkPoints.at(-1)!.forkAnchorId;
     } else {
-      throw new AppError('还没有可用于分支的完整回复，请等待回复完成后重试。', { code: 'FORK_POINT_NOT_READY', statusCode: 409 });
+      const history = await sessionsService.fetchHistory(sessionId, { limit: null });
+      const forkPoints = history.messages.filter(message => message.forkAnchorId);
+      if (forkAnchorId) {
+        const selected = history.messages.find(message => message.forkAnchorId === forkAnchorId || message.transcriptAnchorId === forkAnchorId);
+        if (!selected?.forkAnchorId) {
+          throw new AppError('该位置尚未形成完整回复，请等待本轮结束后再创建分支。', { code: 'FORK_POINT_NOT_READY', statusCode: 409 });
+        }
+        forkAnchorId = selected.forkAnchorId;
+      } else if (forkPoints.length) {
+        forkAnchorId = forkPoints.at(-1)!.forkAnchorId;
+      } else {
+        throw new AppError('还没有可用于分支的完整回复，请等待回复完成后重试。', { code: 'FORK_POINT_NOT_READY', statusCode: 409 });
+      }
     }
     const latest = sessionsDb.getSessionById(sessionId);
     if (latest?.provider_session_id !== source.provider_session_id || latest?.jsonl_path !== source.jsonl_path) {
@@ -439,7 +449,7 @@ export const sessionsService = {
 
     const forked = await fork.forkSession({
       providerSessionId: source.provider_session_id,
-      jsonlPath: source.jsonl_path,
+      jsonlPath: source.jsonl_path ?? '',
       projectPath: source.project_path ?? '',
       upToAnchorId: forkAnchorId,
       title: sessionName,

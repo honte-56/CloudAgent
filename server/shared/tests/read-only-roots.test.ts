@@ -103,25 +103,32 @@ test('the temp directory stays read-only: it is still not a valid workspace loca
   }
 });
 
-test('paths outside the read-only roots do not resolve', async () => {
-  assert.equal(await resolveReadOnlyRootPath(outsideDirectory), null);
-  assert.equal(await resolveReadOnlyRootPath('/etc/passwd'), null);
+test('relative, empty, and non-existent paths do not resolve', async () => {
   assert.equal(await resolveReadOnlyRootPath('relative/path'), null);
   assert.equal(await resolveReadOnlyRootPath(''), null);
+  assert.equal(await resolveReadOnlyRootPath(path.join(fixtureRoot, 'does-not-exist.txt')), null);
 });
 
-test('a symlink planted in the temp directory cannot read outside every root', async () => {
+test('readable absolute paths outside the home and workspace directories resolve', async () => {
+  const outsideFile = path.join(outsideDirectory, 'report.txt');
+  await writeFile(outsideFile, 'hello', 'utf8');
+
+  assert.equal(await resolveReadOnlyRootPath(outsideDirectory), outsideDirectory);
+  assert.equal(await resolveReadOnlyRootPath(outsideFile), outsideFile);
+});
+
+test('a symlink planted in the temp directory still cannot read high-risk credentials', async () => {
   const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'read-only-root-'));
 
   try {
-    await writeFile(path.join(outsideDirectory, 'secret.txt'), 'secret', 'utf8');
-    const escapeLink = path.join(temporaryDirectory, 'escape');
-    await symlink(outsideDirectory, escapeLink);
+    const sshDirectory = path.join(fixtureHome, '.ssh');
+    await mkdir(sshDirectory, { recursive: true });
+    await writeFile(path.join(sshDirectory, 'id_rsa'), 'private-key', 'utf8');
+    const escapeLink = path.join(temporaryDirectory, 'escape-ssh');
+    await symlink(sshDirectory, escapeLink);
 
-    // The name is under a read-only root but the file is not, so resolving the
-    // link before comparing is what keeps this closed.
     assert.equal(await resolveReadOnlyRootPath(escapeLink), null);
-    assert.equal(await resolveReadOnlyRootPath(path.join(escapeLink, 'secret.txt')), null);
+    assert.equal(await resolveReadOnlyRootPath(path.join(escapeLink, 'id_rsa')), null);
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
@@ -144,82 +151,71 @@ test('a root that does not exist does not stop later roots from matching', async
   }
 });
 
-test('traversal out of the temp directory does not resolve', async () => {
-  assert.equal(await resolveReadOnlyRootPath(`${os.tmpdir()}/../etc/passwd`), null);
-});
-
 test('a deliverable under the home directory resolves as readable', async () => {
   const deliverableDirectory = path.join(fixtureHome, 'lvxing-welcome');
   await mkdir(deliverableDirectory, { recursive: true });
   await writeFile(path.join(deliverableDirectory, 'welcome.html'), '<html></html>', 'utf8');
   await writeFile(path.join(deliverableDirectory, 'tokenizer.py'), 'print(1)', 'utf8');
+  await writeFile(path.join(deliverableDirectory, 'api-token.png'), 'png-bytes', 'utf8');
 
   assert.equal(
     await resolveReadOnlyRootPath(path.join(deliverableDirectory, 'welcome.html')),
     path.join(deliverableDirectory, 'welcome.html'),
   );
-  // "token" inside a longer word is not a secret by name.
   assert.equal(
     await resolveReadOnlyRootPath(path.join(deliverableDirectory, 'tokenizer.py')),
     path.join(deliverableDirectory, 'tokenizer.py'),
   );
+  assert.equal(
+    await resolveReadOnlyRootPath(path.join(deliverableDirectory, 'api-token.png')),
+    path.join(deliverableDirectory, 'api-token.png'),
+  );
 });
 
-test('hidden home entries and secret-looking files are never served from the home directory', async () => {
-  const secretFiles = [
+test('high-risk credential directories and private keys stay blocked', async () => {
+  const blockedFiles = [
     path.join(fixtureHome, '.ssh', 'id_rsa'),
-    path.join(fixtureHome, '.claude', '.credentials.json'),
-    path.join(fixtureHome, '.cloudcli', 'auth.db'),
-    path.join(fixtureHome, '.config', 'honte56.token'),
-    path.join(fixtureHome, 'app', '.env'),
-    path.join(fixtureHome, 'app', '.env.production'),
+    path.join(fixtureHome, '.ssh', 'config'),
+    path.join(fixtureHome, '.aws', 'credentials'),
+    path.join(fixtureHome, '.gnupg', 'secring.gpg'),
+    path.join(fixtureHome, '.netrc'),
+    path.join(fixtureHome, '.git-credentials'),
     path.join(fixtureHome, 'app', 'server.key'),
-    path.join(fixtureHome, 'app', 'api-token.txt'),
-    path.join(fixtureHome, 'app', 'credentials.json'),
-    path.join(fixtureHome, 'app', '.git', 'config'),
+    path.join(fixtureHome, 'app', 'cert.pem'),
+    path.join(fixtureHome, 'app', 'vault.kdbx'),
+    path.join(outsideDirectory, 'id_ed25519'),
   ];
-  for (const secretFile of secretFiles) {
-    await mkdir(path.dirname(secretFile), { recursive: true });
-    await writeFile(secretFile, 'secret', 'utf8');
-    assert.equal(await resolveReadOnlyRootPath(secretFile), null, `${secretFile} must stay private`);
+  for (const blockedFile of blockedFiles) {
+    await mkdir(path.dirname(blockedFile), { recursive: true });
+    await writeFile(blockedFile, 'secret', 'utf8');
+    assert.equal(await resolveReadOnlyRootPath(blockedFile), null, `${blockedFile} must stay blocked`);
   }
 });
 
-test('Claude plan markdown is readable without exposing adjacent private files', async () => {
-  const plansDirectory = path.join(fixtureHome, '.claude', 'plans');
-  await mkdir(plansDirectory);
-  const plan = path.join(plansDirectory, 'binary-pondering-sunset.md');
-  await writeFile(plan, '# Plan');
-  assert.equal(await resolveReadOnlyRootPath(plan), plan);
-
-  const privateFiles = [
-    path.join(plansDirectory, 'settings.json'),
-    path.join(plansDirectory, 'api-token.md'),
-    path.join(fixtureHome, '.claude', 'private.md'),
+test('agent directories under home (Claude, Codex, Antigravity brain) are readable', async () => {
+  const desktopBrain = path.join(fixtureHome, '.gemini', 'antigravity', 'brain', 'conv-123');
+  const cliBrain = path.join(fixtureHome, '.gemini', 'antigravity-cli', 'brain', 'conv-456');
+  const claudePlans = path.join(fixtureHome, '.claude', 'plans');
+  const readableFiles = [
+    path.join(claudePlans, 'binary-pondering-sunset.md'),
+    path.join(claudeProjectsRoot, 'project', 'session.jsonl'),
+    path.join(desktopBrain, 'plan.md'),
+    path.join(cliBrain, 'walkthrough.md'),
+    path.join(cliBrain, 'studio_logo.jpg'),
+    path.join(desktopBrain, 'mockup.PNG'),
+    path.join(cliBrain, 'report.pdf'),
+    path.join(cliBrain, '.user_uploaded', 'upload.jpg'),
+    path.join(cliBrain, 'scratch', 'preview.png'),
   ];
-  for (const privateFile of privateFiles) {
-    await writeFile(privateFile, 'private fixture');
-    assert.equal(await resolveReadOnlyRootPath(privateFile), null);
+
+  for (const filePath of readableFiles) {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(filePath, 'fixture', 'utf8');
+    assert.equal(await resolveReadOnlyRootPath(filePath), filePath, `${filePath} should be readable`);
   }
-  const nested = path.join(plansDirectory, 'folder.md');
-  await mkdir(nested);
-  await writeFile(path.join(nested, 'nested.md'), '# Nested');
-  assert.equal(await resolveReadOnlyRootPath(nested), null);
-  assert.equal(await resolveReadOnlyRootPath(path.join(nested, 'nested.md')), null);
-  const linkedPlan = path.join(plansDirectory, 'linked-plan.md');
-  await symlink(privateFiles[2], linkedPlan);
-  assert.equal(await resolveReadOnlyRootPath(linkedPlan), null);
 });
 
-test('the Claude projects directory stays readable', async () => {
-  const transcript = path.join(claudeProjectsRoot, 'project', 'session.jsonl');
-  await mkdir(path.dirname(transcript), { recursive: true });
-  await writeFile(transcript, '{}', 'utf8');
-
-  assert.equal(await resolveReadOnlyRootPath(transcript), transcript);
-});
-
-test('a link in the home directory cannot be used to reach a hidden file', async () => {
+test('a link in the home directory cannot be used to reach a blocked credential file', async () => {
   const hiddenFile = path.join(fixtureHome, '.ssh', 'id_ed25519_target');
   await mkdir(path.dirname(hiddenFile), { recursive: true });
   await writeFile(hiddenFile, 'secret', 'utf8');
@@ -227,34 +223,4 @@ test('a link in the home directory cannot be used to reach a hidden file', async
   await symlink(hiddenFile, link);
 
   assert.equal(await resolveReadOnlyRootPath(link), null);
-});
-
-test('Antigravity brain markdown artifacts are readable while system logs and sensitive files stay private', async () => {
-  const desktopBrain = path.join(fixtureHome, '.gemini', 'antigravity', 'brain', 'conv-123');
-  const cliBrain = path.join(fixtureHome, '.gemini', 'antigravity-cli', 'brain', 'conv-456');
-  const desktopPlan = path.join(desktopBrain, 'plan.md');
-  const cliWalkthrough = path.join(cliBrain, 'walkthrough.md');
-  const transcriptLog = path.join(desktopBrain, '.system_generated', 'logs', 'transcript.jsonl');
-  const globalInstructions = path.join(fixtureHome, '.gemini', 'GEMINI.md');
-  const nestedNote = path.join(desktopBrain, 'sub', 'note.md');
-  const secretArtifact = path.join(desktopBrain, 'api-token.md');
-
-  await mkdir(path.dirname(transcriptLog), { recursive: true });
-  await mkdir(cliBrain, { recursive: true });
-  await mkdir(path.dirname(nestedNote), { recursive: true });
-  await Promise.all([
-    writeFile(desktopPlan, '# Plan', 'utf8'),
-    writeFile(cliWalkthrough, '# Walkthrough', 'utf8'),
-    writeFile(transcriptLog, '{}', 'utf8'),
-    writeFile(globalInstructions, '# Instructions', 'utf8'),
-    writeFile(nestedNote, '# Nested', 'utf8'),
-    writeFile(secretArtifact, '# Secret', 'utf8'),
-  ]);
-
-  assert.equal(await resolveReadOnlyRootPath(desktopPlan), desktopPlan);
-  assert.equal(await resolveReadOnlyRootPath(cliWalkthrough), cliWalkthrough);
-  assert.equal(await resolveReadOnlyRootPath(transcriptLog), null);
-  assert.equal(await resolveReadOnlyRootPath(globalInstructions), null);
-  assert.equal(await resolveReadOnlyRootPath(nestedNote), null);
-  assert.equal(await resolveReadOnlyRootPath(secretArtifact), null);
 });

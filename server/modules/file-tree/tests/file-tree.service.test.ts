@@ -606,40 +606,29 @@ test('project saves still accept relative paths, absolute paths and empty conten
   }
 });
 
-test('reading and saving through a symlink out of the temp directory are refused', async () => {
+test('saving through a symlink out of the temp directory and reading linked private keys are refused', async () => {
   const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-tmp-'));
   const projectRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-project-'));
-  // The link target has to sit under no read-only root. Beside this file is
-  // deterministic; a directory under `$HOME` lands under `/tmp` whenever a
-  // test run isolates its home there, and the Claude projects directory is a
-  // read-only root too.
   const outsideDirectory = await fsPromises.mkdtemp(path.join(testDirectory, 'file-tree-outside-'));
-  // The workspaces root is a broad read root too; keep a machine-wide value
-  // that contains this test directory from making "outside" readable.
-  const previousWorkspacesRoot = process.env.WORKSPACES_ROOT;
-  process.env.WORKSPACES_ROOT = projectRoot;
 
   try {
-    assert.equal(await resolveReadOnlyRootPath(outsideDirectory), null);
-    await fsPromises.writeFile(path.join(outsideDirectory, 'secret.txt'), 'secret', 'utf8');
+    const privateKeyPath = path.join(outsideDirectory, 'server.key');
+    const outsideNotePath = path.join(outsideDirectory, 'note.txt');
+    await fsPromises.writeFile(privateKeyPath, 'private-key', 'utf8');
+    await fsPromises.writeFile(outsideNotePath, 'outside-note', 'utf8');
     await fsPromises.symlink(outsideDirectory, path.join(temporaryDirectory, 'escape'));
 
     const service = createRealFileSystemService(projectRoot);
     await assert.rejects(
-      service.readTextFile('project-1', path.join(temporaryDirectory, 'escape', 'secret.txt')),
+      service.readTextFile('project-1', path.join(temporaryDirectory, 'escape', 'server.key')),
       (error: unknown) => (error as AppError).code === 'PATH_OUTSIDE_PROJECT',
     );
     await assert.rejects(
-      service.saveTextFile('project-1', path.join(temporaryDirectory, 'escape', 'secret.txt'), 'overwritten'),
+      service.saveTextFile('project-1', path.join(temporaryDirectory, 'escape', 'note.txt'), 'overwritten'),
       (error: unknown) => (error as AppError).code === 'PATH_OUTSIDE_PROJECT',
     );
-    assert.equal(await fsPromises.readFile(path.join(outsideDirectory, 'secret.txt'), 'utf8'), 'secret');
+    assert.equal(await fsPromises.readFile(outsideNotePath, 'utf8'), 'outside-note');
   } finally {
-    if (previousWorkspacesRoot === undefined) {
-      delete process.env.WORKSPACES_ROOT;
-    } else {
-      process.env.WORKSPACES_ROOT = previousWorkspacesRoot;
-    }
     await fsPromises.rm(temporaryDirectory, { recursive: true, force: true });
     await fsPromises.rm(projectRoot, { recursive: true, force: true });
     await fsPromises.rm(outsideDirectory, { recursive: true, force: true });
@@ -704,9 +693,10 @@ test('a file in another folder of the workspace can be read, but never written t
     );
     assert.equal(await fsPromises.readFile(reportPath, 'utf8'), 'what the run found');
 
-    // A link inside the workspace does not open what lies outside it.
+    // A link inside the workspace still cannot open a private key file.
+    await fsPromises.writeFile(path.join(outsideDirectory, 'private.pem'), 'secret', 'utf8');
     await assert.rejects(
-      service.readTextFile('project-1', path.join(workspaceRoot, 'escape', 'secret.txt')),
+      service.readTextFile('project-1', path.join(workspaceRoot, 'escape', 'private.pem')),
       (error: unknown) => (error as AppError).code === 'PATH_OUTSIDE_PROJECT',
     );
   } finally {
@@ -715,14 +705,16 @@ test('a file in another folder of the workspace can be read, but never written t
   }
 });
 
-test('a project can preview and download a shared Claude plan while its neighbors stay private', async t => {
+test('a project can preview and download files under agent directories while high-risk credentials stay blocked', async t => {
   const home = await fsPromises.mkdtemp(path.join(testDirectory, 'plan-home-'));
   t.after(() => fsPromises.rm(home, { recursive: true, force: true }));
   t.mock.method(os, 'homedir', () => home);
   const projectRoot = path.join(home, 'workspace', 'project');
   const plans = path.join(home, '.claude', 'plans');
+  const sshDir = path.join(home, '.ssh');
   await fsPromises.mkdir(projectRoot, { recursive: true });
   await fsPromises.mkdir(plans, { recursive: true });
+  await fsPromises.mkdir(sshDir, { recursive: true });
   const plan = path.join(plans, 'next-release.md');
   await fsPromises.writeFile(plan, '# Release');
   const service = createRealFileSystemService(projectRoot, home);
@@ -733,8 +725,8 @@ test('a project can preview and download a shared Claude plan while its neighbor
   assert.equal(Buffer.concat(chunks).toString(), '# Release');
   await assert.rejects(service.saveTextFile('project-1', plan, 'edited'), { code: 'PATH_OUTSIDE_PROJECT' });
 
-  const privateFile = path.join(plans, 'settings.json');
-  await fsPromises.writeFile(privateFile, '{}');
-  await assert.rejects(service.readTextFile('project-1', privateFile), { code: 'PATH_OUTSIDE_PROJECT' });
-  await assert.rejects(service.openFile('project-1', privateFile), { code: 'PATH_OUTSIDE_PROJECT' });
+  const sshKey = path.join(sshDir, 'id_ed25519');
+  await fsPromises.writeFile(sshKey, 'PRIVATE KEY');
+  await assert.rejects(service.readTextFile('project-1', sshKey), { code: 'PATH_OUTSIDE_PROJECT' });
+  await assert.rejects(service.openFile('project-1', sshKey), { code: 'PATH_OUTSIDE_PROJECT' });
 });

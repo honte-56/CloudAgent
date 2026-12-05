@@ -195,36 +195,6 @@ export const FORBIDDEN_WORKSPACE_PATHS = [
 ];
 
 /**
- * Roots the file browser and viewer may read from even though they are outside
- * every project.
- *
- * Claude writes a background agent's output file and a background command's log
- * under the system temp directory, and a transcript quotes those paths
- * verbatim, so the file browser and the file viewer have to be able to follow
- * them. `/tmp` is listed literally as well as via `os.tmpdir()` because the two
- * differ on macOS, where the temp directory is under `/var/folders`.
- *
- * A background agent's `.output` file is only a symlink to the agent's
- * transcript, `~/.claude/projects/<project>/<session>/subagents/agent-<id>.jsonl`.
- * Symlinks are resolved before the root comparison, so following it needs the
- * Claude projects directory to be a root as well. Those are the user's own
- * transcripts, which the sessions API already serves; the directory is located
- * the same way the session watcher and synchronizer locate it.
- *
- * Being a read-only root grants reads only. File Tree separately permits
- * saving existing files in temporary directories; this list does not grant
- * write access to the other roots. Whether one may become a workspace is decided
- * separately by `validateWorkspacePath` — the temp directories are on
- * `FORBIDDEN_WORKSPACE_PATHS`; the Claude projects directory is not, it is
- * simply wherever `WORKSPACES_ROOT` puts it.
- */
-const READ_ONLY_ROOTS = [...new Set([
-  '/tmp',
-  os.tmpdir(),
-  path.join(os.homedir(), '.claude', 'projects'),
-])];
-
-/**
  * Resolves `targetPath` when it lives under one of `roots`, or `null` when it
  * does not.
  *
@@ -264,97 +234,78 @@ export async function resolvePathUnderRoots(targetPath: string, roots: string[])
 }
 
 /**
- * File names that are never served through the broad read roots, wherever they
- * sit: environment files, private keys, and anything named like a token,
- * credential, secret or password.
+ * High-risk credential directories directly under the user's home directory
+ * that are never exposed through read-only file previews.
  */
-const SENSITIVE_FILE_NAME = new RegExp([
-  '^\\.env(\\..*)?$',
-  '^\\.(netrc|npmrc|pypirc|git-credentials)$',
-  '^id_(rsa|dsa|ecdsa|ed25519)(\\.pub)?$',
+const SENSITIVE_HOME_DIRECTORIES = new Set(['.ssh', '.aws', '.gnupg']);
+
+/**
+ * Private key and credential store file names that are never exposed through
+ * read-only file previews, wherever they live on disk.
+ */
+const SENSITIVE_PRIVATE_KEY_FILE_NAME = new RegExp([
+  '^\\.(netrc|git-credentials)$',
+  '^id_(rsa|dsa|ecdsa|ed25519)$',
   '\\.(pem|key|p12|pfx|kdbx)$',
-  '(^|[._-])(token|credential|secret|password)s?([._-]|$)',
 ].join('|'), 'i');
 
 /**
- * Identifies sensitive paths under the home directory or the workspaces root.
- * The read-only resolver separately checks regular Claude plan documents.
- *
- * Every hidden entry directly under the home directory is refused as a whole —
- * `.ssh`, `.aws`, `.gnupg`, `.config`, `.local`, and the CLI's own
- * `.claude`/`.codex`/`.cloudcli` state, which holds login credentials and the
- * app database. A `.git` directory is refused wherever it is.
+ * Identifies high-risk credential paths that must never be served through the
+ * read-only file preview policy: `~/.ssh`, `~/.aws`, `~/.gnupg`, and private
+ * key / credential store files (`id_rsa`, `*.pem`, `*.key`, etc.).
  */
 export function isSensitiveReadPath(resolvedPath: string, homeDirectory: string): boolean {
   const normalizedPath = normalizeProjectPath(resolvedPath);
   const normalizedHome = normalizeProjectPath(homeDirectory);
   const segments = normalizedPath.split(/[\\/]+/).filter(Boolean);
 
-  if (segments.includes('.git') || SENSITIVE_FILE_NAME.test(segments[segments.length - 1] ?? '')) {
+  if (SENSITIVE_PRIVATE_KEY_FILE_NAME.test(segments[segments.length - 1] ?? '')) {
     return true;
   }
 
   if (normalizedPath === normalizedHome || normalizedPath.startsWith(`${normalizedHome}${path.sep}`)) {
     const homeRelative = normalizedPath.slice(normalizedHome.length).split(/[\\/]+/).filter(Boolean);
-    return homeRelative[0]?.startsWith('.') ?? false;
+    return Boolean(homeRelative[0] && SENSITIVE_HOME_DIRECTORIES.has(homeRelative[0]));
   }
 
   return false;
 }
 
 /**
- * Resolves a path that is readable outside the project, or `null` when it is
- * not.
+ * Resolves any existing absolute path that the read-only file viewer may open,
+ * or `null` when the path is relative, missing, or resolves to a high-risk
+ * credential location (see `isSensitiveReadPath`).
  *
- * Two tiers: the narrow roots (temp directories, the Claude projects
- * directory) are readable as they are; the home directory and the workspaces
- * root are readable too — an agent often leaves a deliverable there — except
- * for sensitive paths. Direct Markdown plan files have a read-only exception.
+ * Symlinks are resolved via `realpath` before the credential check so a link
+ * elsewhere on disk cannot be used to read `~/.ssh`, `~/.aws`, `~/.gnupg`, or
+ * a private key file. Write, edit, and delete operations enforce their own
+ * stricter project-only / temp-file policies separately.
+ *
+ * Consumers: `file-tree` module for read-only file preview, download, and
+ * workspace browsing.
  */
 export async function resolveReadOnlyRootPath(
   targetPath: string,
-  workspaceRoot = process.env.WORKSPACES_ROOT,
+  _workspaceRoot = process.env.WORKSPACES_ROOT,
 ): Promise<string | null> {
-  const narrowPath = await resolvePathUnderRoots(targetPath, READ_ONLY_ROOTS);
-  if (narrowPath) {
-    return narrowPath;
+  const normalizedTarget = normalizeProjectPath(targetPath);
+  if (!normalizedTarget || !path.isAbsolute(normalizedTarget)) {
+    return null;
+  }
+
+  let resolvedPath: string;
+  try {
+    resolvedPath = normalizeProjectPath(await realpath(path.resolve(normalizedTarget)));
+  } catch {
+    return null;
   }
 
   const homeDirectory = await realpath(os.homedir()).catch(() => os.homedir());
-  const broadRoots = [...new Set([homeDirectory, workspaceRoot].filter((root): root is string => Boolean(root)))];
-  const broadPath = await resolvePathUnderRoots(targetPath, broadRoots);
-  if (!broadPath || !isSensitiveReadPath(broadPath, homeDirectory)) return broadPath;
-
-  // Claude keeps plans from multiple projects here. Only a regular document at
-  // this exact location may be shared through an external file reference.
-  if (path.dirname(broadPath) === path.join(homeDirectory, '.claude', 'plans')
-    && path.extname(broadPath).toLowerCase() === '.md'
-    && !SENSITIVE_FILE_NAME.test(path.basename(broadPath))) {
-    const details = await stat(broadPath).catch(() => null);
-    if (details?.isFile()) return broadPath;
+  if (isSensitiveReadPath(resolvedPath, homeDirectory)) {
+    return null;
   }
 
-  // Antigravity stores conversation brain artifacts directly under
-  // ~/.gemini/{antigravity,antigravity-cli}/brain/<id>/*.md. Keep nested
-  // `.system_generated` logs, transcripts, and sensitive filenames blocked.
-  if (path.extname(broadPath).toLowerCase() === '.md'
-    && !SENSITIVE_FILE_NAME.test(path.basename(broadPath))) {
-    const parentDirectory = path.dirname(broadPath);
-    const conversationDirName = path.basename(parentDirectory);
-    const brainRoot = path.dirname(parentDirectory);
-    const isBrainRoot =
-      brainRoot === path.join(homeDirectory, '.gemini', 'antigravity', 'brain')
-      || brainRoot === path.join(homeDirectory, '.gemini', 'antigravity-cli', 'brain');
-    if (
-      isBrainRoot
-      && /^[A-Za-z0-9._-]{1,120}$/.test(conversationDirName)
-      && !conversationDirName.startsWith('.')
-    ) {
-      const details = await stat(broadPath).catch(() => null);
-      if (details?.isFile()) return broadPath;
-    }
-  }
-  return null;
+  return resolvedPath;
 }
 
 function stripWindowsLongPathPrefix(inputPath: string): string {

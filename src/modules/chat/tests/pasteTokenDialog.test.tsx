@@ -13,7 +13,7 @@ test('reviews a multiline paste without revealing short secrets and submits only
   const open = () => fireEvent.click(screen.getByRole('button', { name: 'Paste tokens' }));
   open();
   const field = screen.getByLabelText('Paste tokens', { selector: 'input' }) as HTMLInputElement;
-  expect(field.type).toBe('password');
+  expect(field.type).toBe('text');
   fireEvent.paste(field, { clipboardData: { getData: () => 'KEY=example1234\nOTHER: xy' } });
   expect(screen.getByText('••••1234 (11 characters)')).toBeTruthy();
   expect(screen.getByText('•••• (2 characters)')).toBeTruthy();

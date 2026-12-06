@@ -20,7 +20,7 @@ export function PasteTokenDialog({ projectId, disabled, onAttach }: PasteTokenDi
   const { t } = useTranslation('chat');
   // Closing the dialog discards the input and abandons any pending attachment.
   const [open, setOpen] = useState(false);
-  // Uncommitted keystrokes are parsed live while the user types in the password field.
+  // Uncommitted keystrokes are parsed live while the user types in the text field.
   const [input, setInput] = useState('');
   // Keep pasted rows and manual edits local to this dialog until the user confirms.
   const [reviewed, setReviewed] = useState<ProjectSecretEntry[]>([]);
@@ -48,7 +48,7 @@ export function PasteTokenDialog({ projectId, disabled, onAttach }: PasteTokenDi
   }
 
   function paste(event: ClipboardEvent<HTMLInputElement>) {
-    // Native password inputs discard newlines. Parse the clipboard before the browser flattens it.
+    // Native single-line text inputs discard newlines. Parse the clipboard before the browser flattens it.
     const pasted = event.clipboardData.getData('text/plain');
     if (!pasted) return;
     event.preventDefault();
@@ -100,7 +100,7 @@ export function PasteTokenDialog({ projectId, disabled, onAttach }: PasteTokenDi
         <form onSubmit={submit} className="space-y-4">
           <label className="block space-y-2">
             <span className="text-sm font-medium">{label}</span>
-            <Input type="password" autoComplete="off" spellCheck={false} value={input} onPaste={paste}
+            <Input type="text" autoComplete="off" spellCheck={false} value={input} onPaste={paste}
               disabled={status === 'saving'} onChange={event => setInput(event.target.value)} />
           </label>
           {entries.length > 0 && (

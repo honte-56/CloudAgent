@@ -114,6 +114,35 @@ test('media and text read failures preserve common actions and cannot overwrite 
   expect(mock.save).not.toHaveBeenCalled();
 });
 
+test('media preview surfaces server error details and reloads on Retry or re-open', async () => {
+  mock.blob
+    .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'File not found' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    .mockResolvedValueOnce(new Response('jpg-bytes', {
+      status: 200,
+      headers: { 'Content-Type': 'image/jpeg' },
+    }))
+    .mockResolvedValueOnce(new Response('jpg-bytes-v2', {
+      status: 200,
+      headers: { 'Content-Type': 'image/jpeg' },
+    }));
+
+  const view = open('r2_a.jpg');
+  await screen.findByText('Unable to display this file.');
+  expect(screen.getByText('File not found')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  const image = await screen.findByRole('img', { name: 'r2_a.jpg' });
+  expect(image.getAttribute('src')).toBe('blob:test');
+  expect(mock.blob).toHaveBeenCalledTimes(2);
+
+  // Re-clicking the same link creates a fresh file object and triggers a reload.
+  view.rerender(<MemoryRouter initialEntries={['/session/abc']}><CodeEditor file={{ ...file, name: 'r2_a.jpg', path: '/repo/r2_a.jpg' }} isSidebar onClose={() => {}} /></MemoryRouter>);
+  await waitFor(() => expect(mock.blob).toHaveBeenCalledTimes(3));
+});
+
 test('copied file route reopens a file without a selected project or session', async () => {
   render(<MemoryRouter basename="/cloud" initialEntries={[`/cloud/file?${new URLSearchParams({ projectId: 'p1', path: file.path })}`]}><Routes><Route path="/file" element={<FileViewerRoute />} /></Routes></MemoryRouter>);
   await screen.findByText('5.2 MB', { exact: false });

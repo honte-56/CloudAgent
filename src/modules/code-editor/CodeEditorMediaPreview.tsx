@@ -1,7 +1,8 @@
+import { RotateCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { api } from '@/shared/api';
-import type { CodeEditorFile,PreviewKind } from '@/shared/types';
+import type { CodeEditorFile, PreviewKind } from '@/shared/types';
 import { getPreviewMimeType } from '@/modules/code-editor/utils/previewableFile';
 
 type CodeEditorMediaPreviewProps = {
@@ -13,6 +14,7 @@ type CodeEditorMediaPreviewProps = {
   labels: {
     loading: string;
     error: string;
+    retry?: string;
     openInNewTab: string;
     fullscreen: string;
     exitFullscreen: string;
@@ -30,6 +32,24 @@ const looksLikePdf = async (blob: Blob): Promise<boolean> => {
   return new TextDecoder('latin1').decode(header).includes('%PDF-');
 };
 
+async function readPreviewErrorDetail(response: Response): Promise<string | null> {
+  try {
+    const data = await response.json() as { error?: unknown };
+    if (typeof data?.error === 'string' && data.error.trim()) {
+      return data.error.trim();
+    }
+    if (typeof data?.error === 'object' && data.error !== null && 'message' in data.error) {
+      const message = (data.error as { message?: unknown }).message;
+      if (typeof message === 'string' && message.trim()) {
+        return message.trim();
+      }
+    }
+  } catch {
+    // Non-JSON responses fall back to the HTTP status below.
+  }
+  return response.status ? `HTTP ${response.status}` : null;
+}
+
 /** Used by CodeEditor to render image, PDF, audio and streaming video previews. */
 export default function CodeEditorMediaPreview({
   file,
@@ -39,7 +59,13 @@ export default function CodeEditorMediaPreview({
 }: CodeEditorMediaPreviewProps) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Carries the server or decoder reason (such as "File not found") so users
+  // can tell a not-yet-written file apart from a permission failure.
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // Incremented by the Retry button to re-run the fetch for the same file once
+  // a background command finishes writing it.
+  const [retryCount, setRetryCount] = useState(0);
   // Identifies which file the current `url` was loaded for. Rendering is gated on
   // this so a blob from a previously-opened file can never show under the new
   // file (the editor reuses this component instance across files).
@@ -51,6 +77,7 @@ export default function CodeEditorMediaPreview({
       setUrl(null);
       setLoadedKey(null);
       setError(labels.error);
+      setErrorDetail(null);
       setLoading(false);
       return;
     }
@@ -62,6 +89,7 @@ export default function CodeEditorMediaPreview({
       try {
         setLoading(true);
         setError(null);
+        setErrorDetail(null);
         setUrl(null);
 
         if (kind === 'video') {
@@ -78,7 +106,8 @@ export default function CodeEditorMediaPreview({
         const response = await api.readFileBlob(projectId, file.path, { signal: controller.signal });
 
         if (!response.ok) {
-          throw new Error(`Request failed with status ${response.status}`);
+          const detail = await readPreviewErrorDetail(response);
+          throw new Error(detail || `Request failed with status ${response.status}`);
         }
 
         const blob = await response.blob();
@@ -122,6 +151,7 @@ export default function CodeEditorMediaPreview({
         }
         console.error('Error loading preview:', loadError);
         setError(labels.error);
+        setErrorDetail(loadError instanceof Error && loadError.message ? loadError.message : null);
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -135,7 +165,9 @@ export default function CodeEditorMediaPreview({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [file.path, file.name, projectId, kind, sourceKey, labels.error]);
+  // Depend on `file` (useEditorSidebar allocates a fresh object per click) and
+  // `retryCount` so re-clicking the same link or clicking Retry re-fetches.
+  }, [file, file.path, file.name, projectId, kind, sourceKey, labels.error, retryCount]);
 
   // Only expose the source once it matches the file currently being shown, so a
   // stale URL from the previous file is never rendered during a switch.
@@ -197,7 +229,18 @@ export default function CodeEditorMediaPreview({
       {!loading && !currentUrl && (
         <div className="flex flex-col items-center gap-3 p-8 text-center text-muted-foreground">
           <p className="text-sm">{error || labels.error}</p>
+          {errorDetail && <p className="text-xs text-red-600 dark:text-red-400">{errorDetail}</p>}
           <p className="break-all text-xs">{file.path}</p>
+          {projectId && (
+            <button
+              type="button"
+              onClick={() => setRetryCount((count) => count + 1)}
+              className="press mt-1 inline-flex items-center gap-1.5 rounded-full bg-card px-3.5 py-1.5 text-xs font-medium text-foreground shadow-raised hover:bg-accent"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              {labels.retry || 'Retry'}
+            </button>
+          )}
         </div>
       )}
     </div>

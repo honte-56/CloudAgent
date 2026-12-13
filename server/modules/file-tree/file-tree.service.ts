@@ -379,7 +379,35 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       }
     }
 
-    return resolvePathInsideProject(projectRoot, targetPath);
+    try {
+      return resolvePathInsideProject(projectRoot, targetPath);
+    } catch (error) {
+      // Any non-sensitive absolute path is readable once it exists on disk.
+      // When it does not exist yet (e.g. a file still being written by a
+      // background task), report 404 instead of a misleading 403, while
+      // keeping sensitive credential paths and symlinks into them opaque.
+      if (
+        path.isAbsolute(targetPath)
+        && dependencies.workspace.isSensitiveReadPath
+        && !dependencies.workspace.isSensitiveReadPath(targetPath)
+      ) {
+        try {
+          await fileSystem.lstat(targetPath);
+        } catch (statError) {
+          if (readErrorCode(statError) === 'ENOENT') {
+            const parentDirectory = path.dirname(path.resolve(targetPath));
+            const resolvedParent = await fileSystem.realpath(parentDirectory).catch(() => null);
+            const candidateUnderResolvedParent = resolvedParent
+              ? path.join(resolvedParent, path.basename(targetPath))
+              : null;
+            if (!candidateUnderResolvedParent || !dependencies.workspace.isSensitiveReadPath(candidateUnderResolvedParent)) {
+              throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
+            }
+          }
+        }
+      }
+      throw error;
+    }
   }
 
   async function resolveEditablePath(projectRoot: string, targetPath: string): Promise<string> {

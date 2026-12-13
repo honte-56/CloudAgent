@@ -289,7 +289,8 @@ export default function CodeEditor({
               : loadError ? <div role="alert" className="p-6 text-sm text-red-600">{loadError}</div>
               : previewKind ? <CodeEditorMediaPreview file={file} kind={previewKind} projectId={fileProjectId}
                 labels={{ loading: t('filePreview.loading', 'Loading preview...'), error: t('filePreview.error', 'Unable to display this file.'),
-                  openInNewTab: t('filePreview.openInNewTab', 'Open in new tab'), fullscreen: t('actions.fullscreen'), exitFullscreen: t('actions.exitFullscreen'), close: t('actions.close') }} />
+                  retry: t('filePreview.retry', 'Retry'), openInNewTab: t('filePreview.openInNewTab', 'Open in new tab'),
+                  fullscreen: t('actions.fullscreen'), exitFullscreen: t('actions.exitFullscreen'), close: t('actions.close') }} />
               : isBinary ? <CodeEditorBinaryFile file={file} size={metadata?.size} downloading={downloading} onDownload={download} />
               : isCsvFile && markdownPreview ? <CsvEditor
                 key={`${fileProjectId}:${file.path}`}

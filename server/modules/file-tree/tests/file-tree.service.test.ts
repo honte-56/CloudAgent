@@ -17,7 +17,7 @@ import type {
   FileTreeServices,
   FileTreeStats,
 } from '@/shared/index.js';
-import { AppError, resolveReadOnlyRootPath, validateWorkspacePath } from '@/shared/index.js';
+import { AppError, isSensitiveReadPath, resolveReadOnlyRootPath, validateWorkspacePath } from '@/shared/index.js';
 
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 
@@ -480,6 +480,7 @@ function createRealFileSystemService(projectRoot: string, workspaceRoot = projec
       rootPath: workspaceRoot,
       validatePath: (candidatePath) => validateWorkspacePath(candidatePath),
       resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath, workspaceRoot),
+      isSensitiveReadPath: (candidatePath) => isSensitiveReadPath(path.resolve(candidatePath), os.homedir()),
     },
     temporaryFileRoots: [...new Set(['/tmp', os.tmpdir()])],
     resolveMimeType: () => 'text/plain',
@@ -729,4 +730,45 @@ test('a project can preview and download files under agent directories while hig
   await fsPromises.writeFile(sshKey, 'PRIVATE KEY');
   await assert.rejects(service.readTextFile('project-1', sshKey), { code: 'PATH_OUTSIDE_PROJECT' });
   await assert.rejects(service.openFile('project-1', sshKey), { code: 'PATH_OUTSIDE_PROJECT' });
+});
+
+test('missing non-sensitive external files report 404 while missing credentials stay opaque', async t => {
+  const home = await fsPromises.mkdtemp(path.join(testDirectory, 'missing-home-'));
+  const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-missing-'));
+  t.after(async () => {
+    await fsPromises.rm(home, { recursive: true, force: true });
+    await fsPromises.rm(temporaryDirectory, { recursive: true, force: true });
+  });
+  t.mock.method(os, 'homedir', () => home);
+
+  const projectRoot = path.join(home, 'workspace', 'project');
+  const sshDir = path.join(home, '.ssh');
+  await fsPromises.mkdir(projectRoot, { recursive: true });
+  await fsPromises.mkdir(sshDir, { recursive: true });
+  await fsPromises.symlink(sshDir, path.join(temporaryDirectory, 'ssh-link'));
+
+  const service = createRealFileSystemService(projectRoot, home);
+
+  await assert.rejects(
+    service.openFile('project-1', path.join(temporaryDirectory, 'not-yet-created.jpg')),
+    (error: unknown) => error instanceof AppError && error.statusCode === 404 && error.code === 'FILE_NOT_FOUND',
+  );
+  await assert.rejects(
+    service.readTextFile('project-1', path.join(temporaryDirectory, 'not-yet-created.txt')),
+    (error: unknown) => error instanceof AppError && error.statusCode === 404 && error.code === 'FILE_NOT_FOUND',
+  );
+
+  // Missing sensitive paths and symlinks into sensitive directories must stay 403.
+  await assert.rejects(
+    service.openFile('project-1', path.join(sshDir, 'missing-key')),
+    (error: unknown) => error instanceof AppError && error.statusCode === 403 && error.code === 'PATH_OUTSIDE_PROJECT',
+  );
+  await assert.rejects(
+    service.openFile('project-1', path.join(temporaryDirectory, 'ssh-link', 'missing-key')),
+    (error: unknown) => error instanceof AppError && error.statusCode === 403 && error.code === 'PATH_OUTSIDE_PROJECT',
+  );
+  await assert.rejects(
+    service.openFile('project-1', path.join(temporaryDirectory, 'missing.pem')),
+    (error: unknown) => error instanceof AppError && error.statusCode === 403 && error.code === 'PATH_OUTSIDE_PROJECT',
+  );
 });

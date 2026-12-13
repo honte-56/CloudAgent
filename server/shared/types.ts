@@ -1468,6 +1468,12 @@ export type FileTreeWorkspaceGateway = {
    * this.
    */
   resolveReadOnlyRootPath(candidatePath: string): Promise<string | null>;
+  /**
+   * Returns whether a candidate path targets a high-risk credential location
+   * (such as `~/.ssh` or a private key filename) that must remain opaque and
+   * never leak existence via 404 responses.
+   */
+  isSensitiveReadPath?(candidatePath: string): boolean;
 };
 
 /**

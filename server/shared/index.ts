@@ -50,7 +50,7 @@ export type {
   FileTreeUploadedFile,
   FileTreeWorkspaceGateway,
 } from './types.js';
-export { FORBIDDEN_WORKSPACE_PATHS, WORKSPACES_ROOT, resolvePathUnderRoots, resolveReadOnlyRootPath } from './utils.js';
+export { FORBIDDEN_WORKSPACE_PATHS, WORKSPACES_ROOT, isSensitiveReadPath, resolvePathUnderRoots, resolveReadOnlyRootPath } from './utils.js';
 
 // Providers' native catalog adapters, model service and tests use these shared contracts.
 export type {

@@ -47,6 +47,7 @@
   "filePreview": {
     "loading": "Loading preview...",
     "error": "Unable to display this file.",
+    "retry": "Retry",
     "openInNewTab": "Open in new tab",
     "invalidLink": "This file link is incomplete.",
     "missingProject": "Missing project identifier"

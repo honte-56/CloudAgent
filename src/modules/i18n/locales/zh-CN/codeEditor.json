@@ -47,6 +47,7 @@
   "filePreview": {
     "loading": "正在加载预览...",
     "error": "无法显示此文件。",
+    "retry": "重试",
     "openInNewTab": "在新标签页中打开",
     "invalidLink": "文件链接不完整。",
     "missingProject": "缺少项目标识"

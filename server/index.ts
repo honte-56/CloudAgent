@@ -28,8 +28,12 @@ import {
     authenticateToken,
     authenticateWebSocket,
     authRoutes,
+    configureAuthGuestHooks,
+    isGuestInstanceMode,
+    requireAdmin,
     validateApiKey,
 } from './modules/auth/index.js';
+import { createGuestSandboxesModule } from './modules/guest-sandboxes/index.js';
 import { taskmasterRoutes } from './modules/taskmaster/index.js';
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
@@ -57,7 +61,7 @@ import { fileTreeRoutes, videoPreviewRoutes } from './modules/file-tree/index.js
 import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
 import { browserUseService } from './modules/browser-use/browser-use.service.js';
-import { initializeDatabase, sessionsDb } from './modules/database/index.js';
+import { initializeDatabase, projectsDb, sessionsDb, userDb } from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
 
 const __dirname = getModuleDirectory(import.meta.url);
@@ -82,6 +86,17 @@ const systemRoutes = createSystemModule({
     appRoot: APP_ROOT,
     installMode,
 });
+const guestSandboxes = isGuestInstanceMode()
+    ? null
+    : createGuestSandboxesModule({ appRoot: APP_ROOT });
+if (guestSandboxes) {
+    configureAuthGuestHooks({
+        onGuestLogin: async (userId) => {
+            await guestSandboxes.service.ensureGuestRunning(userId);
+        },
+        getGuestAccountProfile: (userId) => guestSandboxes.service.getGuestAccountProfile(userId),
+    });
+}
 console.log('SERVER_PORT from env:', process.env.SERVER_PORT);
 
 const app = express();
@@ -128,10 +143,10 @@ createWebSocketServer(server, {
         },
     },
     getPluginPort,
+    proxyGuestWebSocket: guestSandboxes?.proxyGuestWebSocket,
 });
 
 app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'X-Auth-Error'] }));
-app.use(createRequestBodyMiddleware());
 
 // Public health check endpoint (no authentication required)
 app.get('/health', (req, res) => {
@@ -139,12 +154,21 @@ app.get('/health', (req, res) => {
         status: 'ok',
         timestamp: new Date().toISOString(),
         installMode,
-        version: RUNNING_VERSION
+        version: RUNNING_VERSION,
+        guestInstance: isGuestInstanceMode(),
     });
 });
 
 // Optional API key validation (if configured)
 app.use('/api', validateApiKey);
+
+// Route authenticated guest API calls to their isolated container before host
+// body parsing consumes JSON, multipart upload, or streaming payloads.
+if (guestSandboxes) {
+    app.use(guestSandboxes.httpProxyMiddleware);
+}
+
+app.use(createRequestBodyMiddleware());
 
 // Authentication routes (public)
 app.use('/api/auth', authRoutes);
@@ -174,7 +198,23 @@ app.use('/api/commands', authenticateToken, commandsRoutes);
 // Settings API Routes (protected)
 app.use('/api/settings', authenticateToken, settingsRoutes);
 
-app.use('/api/system', authenticateToken, systemRoutes);
+if (!isGuestInstanceMode()) {
+    app.use('/api/system', authenticateToken, requireAdmin, systemRoutes);
+} else {
+    app.use('/api/system', (_req, res) => {
+        res.status(403).json({
+            success: false,
+            error: {
+                code: 'GUEST_SYSTEM_UPDATE_DISABLED',
+                message: 'System updates are disabled inside a guest sandbox.',
+            },
+        });
+    });
+}
+
+if (guestSandboxes) {
+    app.use('/api/admin/guests', authenticateToken, requireAdmin, guestSandboxes.router);
+}
 
 app.use('/api/notifications', authenticateToken, notificationRoutes);
 
@@ -313,6 +353,21 @@ async function startServer() {
         // Initialize authentication database
         await initializeDatabase();
 
+        if (isGuestInstanceMode()) {
+            if (!userDb.hasUsers()) {
+                const guestUsername = process.env.CLOUDCLI_GUEST_USERNAME?.trim() || 'guest';
+                const localUser = userDb.createUser(guestUsername, 'guest-instance-internal-only');
+                userDb.completeOnboarding(Number(localUser.id));
+            }
+            const defaultWorkspace = path.resolve(
+                process.env.CLOUDCLI_GUEST_DEFAULT_WORKSPACE || '/workspace',
+            );
+            fs.mkdirSync(defaultWorkspace, { recursive: true });
+            if (!projectsDb.getProjectPath(defaultWorkspace)) {
+                projectsDb.createProjectPath(defaultWorkspace, 'Workspace');
+            }
+        }
+
         await removeClaudeStatuslineCapture().catch(() => {
             console.warn('[WARN] Previous Claude statusline capture could not be removed.');
         });
@@ -371,12 +426,15 @@ async function startServer() {
             startEnabledPluginServers().catch(err => {
                 console.error('[Plugins] Error during startup:', err.message);
             });
+
+            guestSandboxes?.startLifecycleSweeper();
         });
 
         await closeSessionsWatcher();
         closeScheduledMessageDispatcher();
         // Clean up plugin processes on shutdown
         const shutdownRuntimeServices = async () => {
+            guestSandboxes?.stopLifecycleSweeper();
             try {
                 await browserUseService.stopAllSessions();
             } catch (err) {

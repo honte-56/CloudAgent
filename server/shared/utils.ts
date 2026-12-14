@@ -1798,3 +1798,29 @@ export function readWorkspaceGitBranchSync(projectPath: string | null | undefine
 
   return null;
 }
+
+// ---------------------------
+//----------------- GUEST INSTANCE RUNTIME POLICY ------------
+/**
+ * Checks whether a provider ID is allowed when running inside a managed guest
+ * sandbox container (`CLOUDCLI_GUEST_INSTANCE=1`).
+ *
+ * Returns `true` unconditionally outside guest container mode or when no
+ * provider allow-list was configured.
+ */
+export function isProviderAllowedInGuestInstance(providerId: string): boolean {
+  if (process.env.CLOUDCLI_GUEST_INSTANCE !== '1') {
+    return true;
+  }
+
+  const rawList = process.env.CLOUDCLI_GUEST_ALLOWED_PROVIDERS?.trim();
+  if (!rawList) {
+    return true;
+  }
+
+  const allowed = rawList
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  return allowed.includes(providerId.toLowerCase());
+}

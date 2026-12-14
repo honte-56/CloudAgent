@@ -5,7 +5,13 @@ import {
 } from '@/shared/authToken';
 
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
-import type { GlobalInstructionsProvider, ProjectSecretEntry, SessionMessagesRequestOptions } from '@/shared/types';
+import type {
+  CreateGuestSandboxPayload,
+  GlobalInstructionsProvider,
+  ProjectSecretEntry,
+  SessionMessagesRequestOptions,
+  UpdateGuestSandboxPayload,
+} from '@/shared/types';
 
 // Headers are a plain record rather than the full `HeadersInit` union so the
 // defaults below can be merged with a caller's headers by spreading.
@@ -812,6 +818,18 @@ export const api = {
 
   system: {
     update: () => post('/api/system/update'),
+  },
+
+  guests: {
+    list: () => get('/api/admin/guests'),
+    buildImage: () => post('/api/admin/guests/build-image'),
+    create: (payload: CreateGuestSandboxPayload) => post('/api/admin/guests', payload),
+    update: (guestId: number, payload: UpdateGuestSandboxPayload) => patch(`/api/admin/guests/${guestId}`, payload),
+    start: (guestId: number) => post(`/api/admin/guests/${guestId}/start`),
+    stop: (guestId: number) => post(`/api/admin/guests/${guestId}/stop`),
+    syncCredentials: (guestId: number) => post(`/api/admin/guests/${guestId}/sync-credentials`),
+    remove: (guestId: number, deleteWorkspace = true) =>
+      del(`/api/admin/guests/${guestId}${query({ deleteWorkspace: String(deleteWorkspace) })}`),
   },
 };
 

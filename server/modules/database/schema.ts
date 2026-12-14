@@ -8,7 +8,30 @@ CREATE TABLE IF NOT EXISTS users (
     is_active BOOLEAN DEFAULT 1,
     git_name TEXT,
     git_email TEXT,
-    has_completed_onboarding BOOLEAN DEFAULT 0
+    has_completed_onboarding BOOLEAN DEFAULT 0,
+    role TEXT NOT NULL DEFAULT 'admin',
+    expires_at DATETIME DEFAULT NULL
+);
+`;
+
+export const GUEST_SANDBOXES_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS guest_sandboxes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    display_name TEXT DEFAULT NULL,
+    container_name TEXT NOT NULL UNIQUE,
+    host_port INTEGER UNIQUE,
+    workspace_path TEXT NOT NULL,
+    home_path TEXT NOT NULL,
+    internal_token TEXT NOT NULL,
+    allowed_providers TEXT NOT NULL DEFAULT '["claude","codex","antigravity"]',
+    expires_at DATETIME DEFAULT NULL,
+    last_active_at DATETIME DEFAULT NULL,
+    last_synced_at DATETIME DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 `;
 
@@ -318,4 +341,8 @@ ${USER_PREFERENCES_TABLE_SCHEMA_SQL}
 ${SESSION_DRAFTS_TABLE_SCHEMA_SQL}
 
 ${SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL}
+
+${GUEST_SANDBOXES_TABLE_SCHEMA_SQL}
+CREATE INDEX IF NOT EXISTS idx_guest_sandboxes_user_id ON guest_sandboxes(user_id);
+CREATE INDEX IF NOT EXISTS idx_guest_sandboxes_expires_at ON guest_sandboxes(expires_at);
 `;

@@ -7,6 +7,7 @@
  */
 
 import { getConnection } from '@/modules/database/connection.js';
+import type { UserRole } from '@/shared/index.js';
 
 type UserRow = {
   id: number;
@@ -18,9 +19,11 @@ type UserRow = {
   git_name: string | null;
   git_email: string | null;
   has_completed_onboarding: number;
+  role: UserRole;
+  expires_at: string | null;
 };
 
-type UserPublicRow = Pick<UserRow, 'id' | 'username' | 'created_at' | 'last_login'>;
+type UserPublicRow = Pick<UserRow, 'id' | 'username' | 'role' | 'expires_at' | 'created_at' | 'last_login'>;
 
 type UserGitConfig = {
   git_name: string | null;
@@ -46,13 +49,39 @@ export const userDb = {
     return row.count > 0;
   },
 
-  /** Inserts a new user and returns the created ID + username. */
+  /** Inserts a new admin user and returns the created ID + username. */
   createUser(username: string, passwordHash: string): CreateUserResult {
     const db = getConnection();
     const result = db
-      .prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)')
+      .prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")
       .run(username, passwordHash);
     return { id: result.lastInsertRowid, username };
+  },
+
+  /** Inserts a new time-limited guest user account and marks onboarding complete. */
+  createGuestUser(
+    username: string,
+    passwordHash: string,
+    expiresAt: string | null,
+  ): CreateUserResult {
+    const db = getConnection();
+    const result = db
+      .prepare(
+        "INSERT INTO users (username, password_hash, role, expires_at, has_completed_onboarding) VALUES (?, ?, 'guest', ?, 1)",
+      )
+      .run(username, passwordHash, expiresAt);
+    return { id: result.lastInsertRowid, username };
+  },
+
+  /**
+   * Looks up a user by username, including inactive accounts so auth can report
+   * disabled status distinctly from invalid credentials when needed.
+   */
+  getUserByUsernameIncludingInactive(username: string): UserRow | undefined {
+    const db = getConnection();
+    return db
+      .prepare('SELECT * FROM users WHERE username = ?')
+      .get(username) as UserRow | undefined;
   },
 
   /**
@@ -64,6 +93,31 @@ export const userDb = {
     return db
       .prepare('SELECT * FROM users WHERE username = ? AND is_active = 1')
       .get(username) as UserRow | undefined;
+  },
+
+  /** Updates the password hash for an existing user account. */
+  updateUserPassword(userId: number, passwordHash: string): void {
+    const db = getConnection();
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, userId);
+  },
+
+  /** Enables or disables an existing user account. */
+  updateUserActiveStatus(userId: number, isActive: boolean): void {
+    const db = getConnection();
+    db.prepare('UPDATE users SET is_active = ? WHERE id = ?').run(isActive ? 1 : 0, userId);
+  },
+
+  /** Updates the UTC expiration timestamp for a user account (null removes expiry). */
+  updateUserExpiration(userId: number, expiresAt: string | null): void {
+    const db = getConnection();
+    db.prepare('UPDATE users SET expires_at = ? WHERE id = ?').run(expiresAt, userId);
+  },
+
+  /** Deletes a user account and cascades related records. */
+  deleteUserById(userId: number): boolean {
+    const db = getConnection();
+    const result = db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    return result.changes > 0;
   },
 
   /** Updates the last_login timestamp. Non-fatal — logs but does not throw. */
@@ -84,17 +138,17 @@ export const userDb = {
     const db = getConnection();
     return db
       .prepare(
-        'SELECT id, username, created_at, last_login FROM users WHERE id = ? AND is_active = 1'
+        "SELECT id, username, COALESCE(role, 'admin') AS role, expires_at, created_at, last_login FROM users WHERE id = ? AND is_active = 1"
       )
       .get(userId) as UserPublicRow | undefined;
   },
 
-  /** Returns the first active user. Used for single-user mode lookups. */
+  /** Returns the first active admin user (falling back to any active user). */
   getFirstUser(): UserPublicRow | undefined {
     const db = getConnection();
     return db
       .prepare(
-        'SELECT id, username, created_at, last_login FROM users WHERE is_active = 1 LIMIT 1'
+        "SELECT id, username, COALESCE(role, 'admin') AS role, expires_at, created_at, last_login FROM users WHERE is_active = 1 ORDER BY CASE WHEN COALESCE(role, 'admin') = 'admin' THEN 0 ELSE 1 END, id ASC LIMIT 1"
       )
       .get() as UserPublicRow | undefined;
   },

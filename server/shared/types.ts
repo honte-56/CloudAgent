@@ -45,6 +45,8 @@ export type AuthenticatedWebSocketUser = {
   id?: string | number;
   userId?: string | number;
   username?: string;
+  role?: UserRole;
+  expiresAt?: string | null;
   [key: string]: unknown;
 };
 
@@ -1770,4 +1772,68 @@ export type TaskProgressSnapshot = {
   outputTruncated?: boolean;
   notice?: string;
   updatedAt: string;
+};
+
+// ---------------------------
+//----------------- GUEST SANDBOX CONTRACTS ------------
+/**
+ * Role assigned to a persisted application account.
+ *
+ * `admin` represents the host owner account with full host access; `guest`
+ * represents a time-limited account routed to its own isolated Docker container.
+ */
+export type UserRole = 'admin' | 'guest';
+
+/**
+ * Host CLI providers that can be mirrored into a guest sandbox container.
+ *
+ * Only providers listed for a guest account have their executable and sanitized
+ * auth files exposed inside that guest's container.
+ */
+export type GuestSandboxProvider = 'claude' | 'codex' | 'antigravity';
+
+/**
+ * Persisted row describing one guest sandbox bound to a guest user account.
+ */
+export type GuestSandboxRow = {
+  id: number;
+  user_id: number;
+  slug: string;
+  display_name: string | null;
+  container_name: string;
+  host_port: number | null;
+  workspace_path: string;
+  home_path: string;
+  internal_token: string;
+  allowed_providers: string;
+  expires_at: string | null;
+  last_active_at: string | null;
+  last_synced_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/**
+ * Persisted guest sandbox joined with its owning user account fields.
+ */
+export type GuestSandboxWithUserRow = GuestSandboxRow & {
+  username: string;
+  is_active: number;
+  last_login: string | null;
+};
+
+/**
+ * Resolved loopback target for proxying a guest request or WebSocket into its
+ * dedicated CloudAgent container.
+ */
+export type GuestProxyTarget = {
+  guestId: number;
+  userId: number;
+  username: string;
+  slug: string;
+  containerName: string;
+  hostPort: number;
+  internalToken: string;
+  workspacePath: string;
+  allowedProviders: GuestSandboxProvider[];
 };

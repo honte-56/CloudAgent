@@ -33,3 +33,5 @@ export { chatEventsDb } from '@/modules/database/repositories/chat-events.db.js'
 // antigravityCheckpointsDb: used by Providers to persist and prune hidden pre-turn ACP checkpoints.
 export { antigravityCheckpointsDb } from '@/modules/database/repositories/antigravity-checkpoints.db.js';
 export type { AntigravityEditCheckpointRow } from '@/modules/database/repositories/antigravity-checkpoints.db.js';
+// guestSandboxesDb: used by Auth and Guest Sandboxes to persist isolated guest container metadata.
+export { guestSandboxesDb } from '@/modules/database/repositories/guest-sandboxes.db.js';

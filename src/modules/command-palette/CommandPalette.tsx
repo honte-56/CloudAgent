@@ -27,6 +27,7 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/shared/ui';
+import { useOptionalAuth } from '@/modules/auth';
 import { useTheme } from '@/shared/context/ThemeContext';
 import { usePaletteOps } from '@/modules/command-palette/context/PaletteOpsContext';
 import { SETTINGS_MAIN_TABS } from '@/shared/constants';
@@ -63,6 +64,8 @@ function CommandPalette({
   onShowTab,
 }: CommandPaletteProps) {
   const { t } = useTranslation();
+  const auth = useOptionalAuth();
+  const isGuest = auth?.user?.role === 'guest';
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
   const [pages, setPages] = React.useState<Page[]>([]);
@@ -257,7 +260,7 @@ function CommandPalette({
 
             {showActions && (
               <CommandGroup heading={t('commandPalette.groupSettings')}>
-                {SETTINGS_MAIN_TABS.map(({ id, label, keywords, icon: Icon }) => (
+                {SETTINGS_MAIN_TABS.filter((item) => !isGuest || !item.adminOnly).map(({ id, label, keywords, icon: Icon }) => (
                   <CommandItem
                     key={id}
                     value={`Settings ${label} ${keywords}`}

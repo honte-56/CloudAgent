@@ -2,6 +2,7 @@ import { Database } from 'better-sqlite3';
 
 import {
   APP_CONFIG_TABLE_SCHEMA_SQL,
+  GUEST_SANDBOXES_TABLE_SCHEMA_SQL,
   LAST_SCANNED_AT_SQL,
   NOTIFICATION_CHANNEL_ENDPOINTS_TABLE_SCHEMA_SQL,
   PROJECTS_TABLE_SCHEMA_SQL,
@@ -574,6 +575,24 @@ export const runMigrations = (db: Database) => {
       'has_completed_onboarding',
       'BOOLEAN DEFAULT 0'
     );
+    addColumnToTableIfNotExists(
+      db,
+      'users',
+      userColumnNames,
+      'role',
+      "TEXT NOT NULL DEFAULT 'admin'"
+    );
+    addColumnToTableIfNotExists(
+      db,
+      'users',
+      userColumnNames,
+      'expires_at',
+      'DATETIME DEFAULT NULL'
+    );
+
+    db.exec(GUEST_SANDBOXES_TABLE_SCHEMA_SQL);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_guest_sandboxes_user_id ON guest_sandboxes(user_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_guest_sandboxes_expires_at ON guest_sandboxes(expires_at)');
 
     db.exec(APP_CONFIG_TABLE_SCHEMA_SQL);
     db.exec(USER_NOTIFICATION_PREFERENCES_TABLE_SCHEMA_SQL);

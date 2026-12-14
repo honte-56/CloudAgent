@@ -1456,7 +1456,7 @@ export type AgentContext = {
 };
 
 /** Identifier of a top-level section in the settings dialog; use it whenever a tab is stored, compared or requested so deep links, the sidebar and the command palette all agree on the same set of names. */
-export type SettingsMainTab = 'projects' | 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
+export type SettingsMainTab = 'projects' | 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'guests' | 'about';
 
 /** The coding-agent CLI a settings screen is configuring, aliasing LLMProvider so agent-scoped settings read as being about an agent rather than a chat model. */
 export type AgentProvider = LLMProvider;
@@ -1474,6 +1474,78 @@ export type GlobalInstructionsDocument = {
   exists: boolean;
   content: string;
   version: string | null;
+};
+
+// ---------------------------
+
+//----------------- GUEST SANDBOX ACCOUNTS ------------
+/** Host CLI providers that can be mirrored into a managed guest sandbox container. */
+export type GuestSandboxProvider = 'claude' | 'codex' | 'antigravity';
+
+/** Lifecycle status reported by the host server for one guest sandbox account. */
+export type GuestSandboxStatus = 'running' | 'stopped' | 'expired' | 'disabled';
+
+/** Host Docker daemon and guest base image readiness reported by `/api/admin/guests`. */
+export type GuestSandboxDockerStatus = {
+  dockerAvailable: boolean;
+  imageName: string;
+  imageReady: boolean;
+  error?: string;
+};
+
+/** One managed temporary guest account and its isolated container metadata. */
+export type GuestSandboxAccount = {
+  id: number;
+  userId: number;
+  username: string;
+  slug: string;
+  displayName: string | null;
+  isActive: boolean;
+  isExpired: boolean;
+  status: GuestSandboxStatus;
+  containerName: string;
+  containerState: 'running' | 'stopped' | 'missing';
+  workspacePath: string;
+  allowedProviders: GuestSandboxProvider[];
+  expiresAt: string | null;
+  lastLogin: string | null;
+  lastActiveAt: string | null;
+  lastSyncedAt: string | null;
+  createdAt: string;
+};
+
+/** Combined host capability and guest account list returned by `/api/admin/guests`. */
+export type GuestSandboxOverview = {
+  docker: GuestSandboxDockerStatus;
+  availableProviders: GuestSandboxProvider[];
+  guestsRootDir: string;
+  guests: GuestSandboxAccount[];
+};
+
+/** One-time plaintext credentials returned when creating a guest or resetting its password. */
+export type GuestSandboxCredentials = {
+  username: string;
+  password: string;
+};
+
+/** Request payload for creating a new temporary guest sandbox account. */
+export type CreateGuestSandboxPayload = {
+  username: string;
+  password?: string;
+  displayName?: string;
+  expiresInHours?: number | null;
+  allowedProviders?: GuestSandboxProvider[];
+  autoStart?: boolean;
+};
+
+/** Request payload for updating an existing guest sandbox account. */
+export type UpdateGuestSandboxPayload = {
+  displayName?: string | null;
+  isActive?: boolean;
+  expiresInHours?: number | null;
+  clearExpiration?: boolean;
+  password?: string;
+  allowedProviders?: GuestSandboxProvider[];
 };
 
 // ---------------------------

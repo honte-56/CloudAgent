@@ -16,6 +16,7 @@ type WebSocketServerDependencies = {
   chat: Parameters<typeof handleChatConnection>[2];
   shell: Parameters<typeof handleShellConnection>[1];
   getPluginPort: Parameters<typeof handlePluginWsProxy>[2];
+  proxyGuestWebSocket?: (ws: WebSocket, request: AuthenticatedWebSocketRequest) => void;
 };
 
 /**
@@ -97,6 +98,11 @@ export function createWebSocketServer(
     attachWebSocketHeartbeat(ws);
 
     const incomingRequest = request as AuthenticatedWebSocketRequest;
+    if (incomingRequest.user?.role === 'guest' && dependencies.proxyGuestWebSocket) {
+      dependencies.proxyGuestWebSocket(ws, incomingRequest);
+      return;
+    }
+
     const url = incomingRequest.url ?? '/';
     const pathname = new URL(url, 'http://localhost').pathname;
 

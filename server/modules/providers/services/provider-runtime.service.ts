@@ -2,7 +2,7 @@ import { retainAttachmentUploads } from '@/modules/assets/index.js';
 import { resolveProjectGithubAuthentication } from '@/modules/github-auth/index.js';
 import { isDeepStrictEqual } from 'node:util';
 import { sessionsDb, sessionDraftsDb } from '@/modules/database/index.js';
-import { AppError, filterChatAttachments, prependRuntimeInstructions } from '@/shared/utils.js';
+import { AppError, filterChatAttachments, isProviderAllowedInGuestInstance, prependRuntimeInstructions } from '@/shared/utils.js';
 
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
@@ -84,6 +84,12 @@ export function createProviderRuntimeService(
     writer: ProviderRuntimeWriter,
     beforeLaunch: () => void,
   ): Promise<unknown> => {
+    if (!isProviderAllowedInGuestInstance(providerName)) {
+      throw new AppError(`Provider "${providerName}" is disabled for this guest sandbox`, {
+        code: 'GUEST_PROVIDER_DISABLED',
+        statusCode: 403,
+      });
+    }
     const provider = dependencies.resolveProvider(providerName);
     // Runtime environments come from the server, never from chat/API options.
     const { environment: _untrustedEnvironment, ...runtimeOptions } = options;

@@ -10,6 +10,9 @@ import { hydrateUserPreferences, resetUserPreferences } from '@/shared/userSetti
 type AuthUser = {
   id?: number | string;
   username: string;
+  role?: 'admin' | 'guest';
+  expiresAt?: string | null;
+  defaultWorkspacePath?: string | null;
   [key: string]: unknown;
 };
 
@@ -86,6 +89,11 @@ export function useAuth(): AuthContextValue {
   }
 
   return context;
+}
+
+/** Used by Settings, Sidebar, and CommandPalette to read guest role when mounted inside AuthProvider without breaking isolated component tests. */
+export function useOptionalAuth(): AuthContextValue | null {
+  return useContext(AuthContext);
 }
 
 /** Used by App to expose the session, and its login/logout actions, to every module through useAuth. */

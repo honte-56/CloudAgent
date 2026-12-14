@@ -68,3 +68,13 @@ export { buildDefaultProviderCurrentActiveModel, isPlaceholderProviderModel, str
 
 // Providers resolve the same external Codex and Antigravity CLIs for execution, metadata and updates.
 export { resolveAntigravityExecutablePath, resolveCodexExecutablePath, probeCliVersion } from './utils.js';
+
+// Auth, Database, WebSocket, and Guest Sandboxes share guest role and proxy contracts.
+export type {
+  GuestProxyTarget,
+  GuestSandboxProvider,
+  GuestSandboxRow,
+  GuestSandboxWithUserRow,
+  UserRole,
+} from './types.js';
+export { isProviderAllowedInGuestInstance } from './utils.js';

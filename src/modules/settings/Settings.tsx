@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { useOptionalAuth } from '@/modules/auth';
 import { ProviderLoginModal } from '@/modules/provider-auth';
-import { Button } from '@/shared/ui';
+import { Badge, Button } from '@/shared/ui';
 import DiscardInstructionsDialog from '@/modules/settings/DiscardInstructionsDialog';
 import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
@@ -16,6 +17,7 @@ import BrowserUseSettingsTab from '@/modules/settings/tabs/browser-use-settings/
 import NotificationsSettingsTab from '@/modules/settings/tabs/NotificationsSettingsTab';
 import TasksSettingsTab from '@/modules/settings/tabs/tasks-settings/TasksSettingsTab';
 import { PluginSettingsTab } from '@/modules/plugins';
+import GuestsSettingsTab from '@/modules/settings/tabs/GuestsSettingsTab';
 import AboutTab from '@/modules/settings/tabs/AboutTab';
 import { useInstructionsLeaveGuard } from '@/modules/settings/hooks/useInstructionsLeaveGuard';
 import { useSettingsController } from '@/modules/settings/hooks/useSettingsController';
@@ -40,6 +42,8 @@ type DesktopNotificationsState = {
 /** Exported as the settings module's public entry point and rendered by the sidebar module as its settings dialog. */
 function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: SettingsProps) {
   const { t } = useTranslation('settings');
+  const auth = useOptionalAuth();
+  const isGuest = auth?.user?.role === 'guest';
   const desktopNotificationsBridge = useMemo(() => (
     typeof window === 'undefined'
       ? null
@@ -182,6 +186,12 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     [requestClose]
   );
 
+  useEffect(() => {
+    if (isGuest && activeTab === 'guests') {
+      setActiveTab('agents');
+    }
+  }, [activeTab, isGuest, setActiveTab]);
+
   if (!isOpen) {
     return null;
   }
@@ -203,7 +213,14 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
       >
         {/* Header */}
         <div className="pwa-header-safe flex flex-shrink-0 items-center justify-between px-4 py-3 md:px-6 md:py-4">
-          <h2 className="text-lg font-semibold tracking-tight text-foreground">{t('title')}</h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-lg font-semibold tracking-tight text-foreground">{t('title')}</h2>
+            {isGuest && (
+              <Badge variant="outline" className="border-primary/30 bg-primary/10 text-[11px] text-primary">
+                {t('guests.guestModeBadge')}
+              </Badge>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             {saveStatus === 'success' && (
               <span className="animate-in fade-in text-xs text-muted-foreground">{t('saveStatus.success')}</span>
@@ -223,6 +240,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
         <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
           <SettingsSidebar
             activeTab={activeTab}
+            isGuest={isGuest}
             onChange={(tab) => {
               if (tab !== activeTab) requestLeave(() => setActiveTab(tab));
             }}
@@ -287,6 +305,8 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
               {activeTab === 'voice' && <VoiceSettingsTab />}
 
               {activeTab === 'plugins' && <PluginSettingsTab />}
+
+              {activeTab === 'guests' && !isGuest && <GuestsSettingsTab />}
 
               {activeTab === 'about' && <AboutTab />}
             </div>

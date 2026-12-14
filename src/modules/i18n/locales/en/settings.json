@@ -178,6 +178,7 @@
     "browser": "Browser",
     "notifications": "Notifications",
     "plugins": "Plugins",
+    "guests": "Guest Accounts",
     "about": "About",
     "projects": "Projects"
   },
@@ -1008,5 +1009,86 @@
     "loadError": "Could not load project authentication.",
     "saveError": "Could not save project authentication.",
     "noProjects": "Create or clone a project first."
+  },
+  "guests": {
+    "title": "Guest Sandbox Accounts",
+    "description": "Share a temporary account that automatically routes into an isolated Docker container with its own workspace while reusing your host AI provider logins.",
+    "guestModeBadge": "Guest Sandbox",
+    "runtime": {
+      "title": "Docker Sandbox Runtime",
+      "ready": "Ready",
+      "imageMissing": "Image not built",
+      "dockerUnavailable": "Docker unavailable",
+      "imageLabel": "Base image: {{image}}",
+      "checking": "Checking Docker status…",
+      "buildImage": "Build Guest Image",
+      "building": "Building image…"
+    },
+    "credentials": {
+      "createdTitle": "Guest account created",
+      "resetTitle": "Password reset",
+      "oneTimeHint": "Copy these credentials now. The plaintext password will not be shown again.",
+      "url": "URL",
+      "username": "Username",
+      "password": "Password",
+      "expiresAt": "Expires",
+      "copyAll": "Copy login details",
+      "copied": "Copied",
+      "dismiss": "Dismiss"
+    },
+    "notices": {
+      "credentialsSynced": "Host provider logins synced ({{providers}})."
+    },
+    "create": {
+      "title": "Create Temporary Account",
+      "description": "The guest signs in on the same login page and lands in an isolated /workspace directory.",
+      "usernameLabel": "Username",
+      "usernamePlaceholder": "e.g. friend-alex",
+      "passwordLabel": "Password (optional)",
+      "passwordPlaceholder": "Leave blank to auto-generate",
+      "displayNameLabel": "Note / Display name (optional)",
+      "displayNamePlaceholder": "e.g. Alex demo sandbox",
+      "expiryLabel": "Expiration",
+      "providersLabel": "Allowed AI Providers",
+      "providersHint": "Only sanitized authentication files are synced into the guest container; your chat history, projects, SSH keys, and GitHub credentials stay private.",
+      "submit": "Create & Start Sandbox",
+      "creating": "Creating sandbox…"
+    },
+    "expiry": {
+      "hours24": "24 hours",
+      "days3": "3 days",
+      "days7": "7 days",
+      "days30": "30 days",
+      "never": "Never expires"
+    },
+    "list": {
+      "title": "Temporary Accounts ({{count}})",
+      "description": "Each guest account runs in its own container and automatically wakes on login.",
+      "loading": "Loading guest accounts…",
+      "empty": "No guest accounts yet. Create one above to share an isolated sandbox.",
+      "expires": "Expires",
+      "lastActive": "Last active"
+    },
+    "status": {
+      "running": "Running",
+      "stopped": "Stopped",
+      "expired": "Expired",
+      "disabled": "Disabled"
+    },
+    "actions": {
+      "refresh": "Refresh",
+      "start": "Start",
+      "stop": "Stop",
+      "syncAuth": "Sync logins",
+      "extend7d": "+7d",
+      "resetPassword": "Reset password",
+      "disable": "Disable",
+      "enable": "Enable"
+    },
+    "deleteConfirm": {
+      "deleteWorkspace": "Also delete guest workspace files on disk",
+      "cancel": "Cancel",
+      "confirm": "Delete account"
+    }
   }
 }

@@ -3,6 +3,7 @@ import ProjectSettingsModal from '@/modules/sidebar/ProjectSettingsModal';
 import { memo, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useOptionalAuth } from '@/modules/auth';
 import { api, readApiJson } from '@/shared/api';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
@@ -66,11 +67,15 @@ function Sidebar({
   isMobile,
 }: SidebarProps) {
   const { t } = useTranslation(['sidebar', 'common']);
+  const auth = useOptionalAuth();
+  const isGuest = auth?.user?.role === 'guest';
   const { isPWA } = useDeviceSettings({ trackMobile: false });
-  const { updateAvailable, restartRequired, latestVersion, currentVersion, releaseInfo, installMode } = useVersionCheck(
+  const { updateAvailable: hostUpdateAvailable, restartRequired: hostRestartRequired, latestVersion, currentVersion, releaseInfo, installMode } = useVersionCheck(
     'honte-56',
     'CloudAgent',
   );
+  const updateAvailable = isGuest ? false : hostUpdateAvailable;
+  const restartRequired = isGuest ? false : hostRestartRequired;
   const preferences = useUiPreferences();
   const setPreference = useSetUiPreference();
   const { sidebarVisible } = preferences;

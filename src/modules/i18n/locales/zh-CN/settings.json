@@ -178,6 +178,7 @@
     "browser": "浏览器",
     "notifications": "通知",
     "plugins": "插件",
+    "guests": "访客账号",
     "about": "关于",
     "projects": "项目"
   },
@@ -758,5 +759,86 @@
     "loadError": "无法加载项目认证。",
     "saveError": "无法保存项目认证。",
     "noProjects": "请先创建或克隆项目。"
+  },
+  "guests": {
+    "title": "访客沙箱账号",
+    "description": "分享临时账号给朋友：同一登录入口按账号自动路由到独立 Docker 容器与专属 /workspace 工作区，复用你宿主机已登录的模型，同时隔离你的项目与历史对话。",
+    "guestModeBadge": "访客沙箱",
+    "runtime": {
+      "title": "Docker 沙箱运行时",
+      "ready": "已就绪",
+      "imageMissing": "未构建基础镜像",
+      "dockerUnavailable": "Docker 不可用",
+      "imageLabel": "基础镜像：{{image}}",
+      "checking": "正在检测 Docker 状态…",
+      "buildImage": "构建访客镜像",
+      "building": "正在构建镜像…"
+    },
+    "credentials": {
+      "createdTitle": "访客账号已创建",
+      "resetTitle": "密码已重置",
+      "oneTimeHint": "请立即复制发给朋友，关闭后将不再显示明文密码。",
+      "url": "访问地址",
+      "username": "用户名",
+      "password": "密码",
+      "expiresAt": "有效期至",
+      "copyAll": "复制登录信息",
+      "copied": "已复制",
+      "dismiss": "关闭"
+    },
+    "notices": {
+      "credentialsSynced": "已同步宿主机登录态（{{providers}}）。"
+    },
+    "create": {
+      "title": "创建临时访客账号",
+      "description": "朋友直接使用当前网址和登录页登录，会自动进入独立的 /workspace 默认工作区。",
+      "usernameLabel": "用户名",
+      "usernamePlaceholder": "例如 friend-alex",
+      "passwordLabel": "密码（可选）",
+      "passwordPlaceholder": "留空则自动生成强随机密码",
+      "displayNameLabel": "备注（可选）",
+      "displayNamePlaceholder": "例如 给小明临时体验",
+      "expiryLabel": "有效期",
+      "providersLabel": "开放的 AI Provider",
+      "providersHint": "仅同步脱敏后的登录凭据，不会复制你的对话历史、项目列表、SSH 密钥和 GitHub 登录态。",
+      "submit": "创建并启动沙箱",
+      "creating": "正在创建并启动…"
+    },
+    "expiry": {
+      "hours24": "24 小时",
+      "days3": "3 天",
+      "days7": "7 天",
+      "days30": "30 天",
+      "never": "永不过期"
+    },
+    "list": {
+      "title": "已有访客账号（{{count}}）",
+      "description": "每个账号独立容器运行；空闲自动休眠后，访客下次登录会自动拉起容器。",
+      "loading": "正在加载访客账号…",
+      "empty": "还没有访客账号，在上方创建一个即可分享。",
+      "expires": "到期时间",
+      "lastActive": "最近活跃"
+    },
+    "status": {
+      "running": "运行中",
+      "stopped": "已停止",
+      "expired": "已过期",
+      "disabled": "已停用"
+    },
+    "actions": {
+      "refresh": "刷新",
+      "start": "启动",
+      "stop": "停止",
+      "syncAuth": "同步登录态",
+      "extend7d": "延期 7 天",
+      "resetPassword": "重置密码",
+      "disable": "停用",
+      "enable": "启用"
+    },
+    "deleteConfirm": {
+      "deleteWorkspace": "同时删除宿主机上该访客的工作区文件",
+      "cancel": "取消",
+      "confirm": "确认删除"
+    }
   }
 }

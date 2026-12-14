@@ -8,6 +8,7 @@ import {
   MonitorPlay,
   Palette,
   Plug,
+  Users,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 
@@ -48,6 +49,7 @@ type SettingsMainTabMeta = {
   label: string;
   keywords: string;
   icon: ComponentType<{ className?: string }>;
+  adminOnly?: boolean;
 };
 
 /**
@@ -63,6 +65,7 @@ export const SETTINGS_MAIN_TABS: SettingsMainTabMeta[] = [
   { id: 'browser', label: 'Browser', keywords: 'browser playwright chromium automation', icon: MonitorPlay },
   { id: 'notifications', label: 'Notifications', keywords: 'notifications alerts push', icon: Bell },
   { id: 'plugins', label: 'Plugins', keywords: 'plugins extensions integrations', icon: Plug },
+  { id: 'guests', label: 'Guest Accounts', keywords: 'guest accounts share temporary sandbox docker friend', icon: Users, adminOnly: true },
   { id: 'about', label: 'About', keywords: 'about version info', icon: Info },
 ];
 

@@ -1,4 +1,5 @@
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { isProviderAllowedInGuestInstance } from '@/shared/index.js';
 import type { LLMProvider, ProviderAuthStatus } from '@/shared/types.js';
 
 export const providerAuthService = {
@@ -7,6 +8,17 @@ export const providerAuthService = {
    */
   async getProviderAuthStatus(providerName: string): Promise<ProviderAuthStatus> {
     const provider = providerRegistry.resolveProvider(providerName);
+    if (!isProviderAllowedInGuestInstance(provider.id)) {
+      return {
+        installed: false,
+        provider: provider.id,
+        installedVersion: null,
+        authenticated: false,
+        email: null,
+        method: null,
+        error: 'This provider is disabled for this guest sandbox',
+      };
+    }
     return provider.auth.getStatus();
   },
 

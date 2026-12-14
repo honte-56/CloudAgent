@@ -3,13 +3,26 @@ import type { VerifyClientCallbackSync } from 'ws';
 import type { AuthenticatedWebSocketRequest } from '@/shared/index.js';
 
 type WebSocketAuthDependencies = {
-  authenticateWebSocket: (token: string | null) => {
+  authenticateWebSocket: (
+    token: string | null,
+    guestProxyToken?: string | null,
+  ) => {
     id?: string | number;
     userId?: string | number;
     username?: string;
     [key: string]: unknown;
   } | null;
 };
+
+function readHeaderValue(value: string | string[] | undefined): string | null {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (Array.isArray(value) && typeof value[0] === 'string') {
+    return value[0];
+  }
+  return null;
+}
 
 /**
  * Authenticates websocket upgrade requests before the `connection` handler runs.
@@ -33,8 +46,12 @@ export function verifyWebSocketClient(
     upgradeUrl.searchParams.get('token') ??
     request.headers.authorization?.split(' ')[1] ??
     null;
+  const guestProxyToken =
+    readHeaderValue(request.headers['x-cloudagent-guest-token']) ??
+    upgradeUrl.searchParams.get('_guestProxyToken') ??
+    null;
 
-  const user = dependencies.authenticateWebSocket(token);
+  const user = dependencies.authenticateWebSocket(token, guestProxyToken);
   if (!user) {
     console.log('[WARN] WebSocket authentication failed');
     return false;

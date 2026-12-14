@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { useOptionalAuth } from '@/modules/auth';
 import { ProviderLoginModal } from '@/modules/provider-auth';
-import { Badge, Button } from '@/shared/ui';
+import { Button } from '@/shared/ui';
 import DiscardInstructionsDialog from '@/modules/settings/DiscardInstructionsDialog';
 import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
@@ -213,14 +213,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
       >
         {/* Header */}
         <div className="pwa-header-safe flex flex-shrink-0 items-center justify-between px-4 py-3 md:px-6 md:py-4">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-lg font-semibold tracking-tight text-foreground">{t('title')}</h2>
-            {isGuest && (
-              <Badge variant="outline" className="border-primary/30 bg-primary/10 text-[11px] text-primary">
-                {t('guests.guestModeBadge')}
-              </Badge>
-            )}
-          </div>
+          <h2 className="text-lg font-semibold tracking-tight text-foreground">{t('title')}</h2>
           <div className="flex items-center gap-2">
             {saveStatus === 'success' && (
               <span className="animate-in fade-in text-xs text-muted-foreground">{t('saveStatus.success')}</span>

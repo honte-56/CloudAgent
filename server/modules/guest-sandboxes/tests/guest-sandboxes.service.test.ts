@@ -23,6 +23,7 @@ function createTestHarness(guestsRootDir: string) {
   const sandboxes = new Map<number, GuestSandboxWithUserRow>();
   const containerStates = new Map<string, 'running' | 'stopped' | 'missing'>();
   const dockerCalls: string[] = [];
+  const startedSpecs: Array<{ containerName: string; defaultLanguage?: string | null }> = [];
 
   const toJoinedRow = (row: GuestSandboxWithUserRow): GuestSandboxWithUserRow => {
     const user = users.get(row.user_id);
@@ -45,8 +46,9 @@ function createTestHarness(guestsRootDir: string) {
     buildGuestImage: async () => ({ imageName: 'cloudagent-guest:latest' }),
     listManagedContainerStates: async () => new Map(containerStates),
     inspectContainerState: async (name: string) => containerStates.get(name) ?? 'missing',
-    ensureContainerStarted: async (spec: { containerName: string }) => {
+    ensureContainerStarted: async (spec: { containerName: string; defaultLanguage?: string | null }) => {
       dockerCalls.push(`start:${spec.containerName}`);
+      startedSpecs.push(spec);
       containerStates.set(spec.containerName, 'running');
     },
     stopContainer: async (name: string) => {
@@ -158,16 +160,17 @@ function createTestHarness(guestsRootDir: string) {
     syncCredentials: async ({ allowedProviders }) => ({ syncedProviders: allowedProviders, syncedFiles: [] }),
     detectHostProviders: () => ['claude', 'codex', 'antigravity'],
     isPortFree: async () => true,
+    resolveDefaultLanguage: () => 'zh-CN',
   });
 
-  return { service, dockerCalls, containerStates, sandboxes, users };
+  return { service, dockerCalls, startedSpecs, containerStates, sandboxes, users };
 }
 
 test('createGuest provisions workspace, generates password, starts container, and supports lifecycle sweep & deletion', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'guest-service-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const { service, dockerCalls, sandboxes } = createTestHarness(root);
+  const { service, dockerCalls, startedSpecs, sandboxes } = createTestHarness(root);
 
   const created = await service.createGuest({
     username: 'alice-friend',
@@ -178,6 +181,7 @@ test('createGuest provisions workspace, generates password, starts container, an
   assert.equal(created.guest.username, 'alice-friend');
   assert.equal(created.guest.status, 'running');
   assert.deepEqual(created.guest.allowedProviders, ['claude', 'antigravity']);
+  assert.equal(startedSpecs[0]?.defaultLanguage, 'zh-CN');
   assert.equal(created.credentials.password.length, 14);
   await access(created.guest.workspacePath);
 

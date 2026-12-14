@@ -35,6 +35,7 @@ type GuestContainerLaunchSpec = {
   homePath: string;
   internalToken: string;
   allowedProviders: GuestSandboxProvider[];
+  defaultLanguage?: string | null;
 };
 
 type GuestDockerStatus = {
@@ -184,6 +185,9 @@ export function createGuestDockerService(dependencies: GuestDockerServiceDepende
       ['CLOUDCLI_INTERNAL_PROXY_TOKEN', spec.internalToken],
       // Headless Linux containers lack D-Bus keyring; force agy to use its file token store.
       ['SSH_CONNECTION', '127.0.0.1 0 127.0.0.1 22'],
+      ...(spec.defaultLanguage?.trim()
+        ? [['CLOUDCLI_DEFAULT_LANGUAGE', spec.defaultLanguage.trim()] as [string, string]]
+        : []),
     ];
 
     for (const [key, value] of envEntries) {

@@ -61,7 +61,7 @@ import { fileTreeRoutes, videoPreviewRoutes } from './modules/file-tree/index.js
 import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
 import { browserUseService } from './modules/browser-use/browser-use.service.js';
-import { initializeDatabase, projectsDb, sessionsDb, userDb } from './modules/database/index.js';
+import { initializeDatabase, projectsDb, sessionsDb, userDb, userPreferencesDb } from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
 
 const __dirname = getModuleDirectory(import.meta.url);
@@ -358,6 +358,14 @@ async function startServer() {
                 const guestUsername = process.env.CLOUDCLI_GUEST_USERNAME?.trim() || 'guest';
                 const localUser = userDb.createUser(guestUsername, 'guest-instance-internal-only');
                 userDb.completeOnboarding(Number(localUser.id));
+            }
+            const defaultLanguage = process.env.CLOUDCLI_DEFAULT_LANGUAGE?.trim();
+            const localUser = userDb.getFirstUser();
+            if (defaultLanguage && localUser) {
+                const existingPreferences = userPreferencesDb.getPreferences(localUser.id);
+                if (typeof existingPreferences.userLanguage !== 'string' || !existingPreferences.userLanguage.trim()) {
+                    userPreferencesDb.savePreferences(localUser.id, { userLanguage: defaultLanguage });
+                }
             }
             const defaultWorkspace = path.resolve(
                 process.env.CLOUDCLI_GUEST_DEFAULT_WORKSPACE || '/workspace',

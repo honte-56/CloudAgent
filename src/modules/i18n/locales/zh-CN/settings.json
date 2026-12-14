@@ -763,7 +763,6 @@
   "guests": {
     "title": "访客沙箱账号",
     "description": "分享临时账号给朋友：同一登录入口按账号自动路由到独立 Docker 容器与专属 /workspace 工作区，复用你宿主机已登录的模型，同时隔离你的项目与历史对话。",
-    "guestModeBadge": "访客沙箱",
     "runtime": {
       "title": "Docker 沙箱运行时",
       "ready": "已就绪",

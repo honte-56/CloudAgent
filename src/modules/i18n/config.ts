@@ -162,7 +162,7 @@ import ptBRTasks from '@/modules/i18n/locales/pt-BR/tasks.json';
 import ptBRGit from '@/modules/i18n/locales/pt-BR/git.json';
 
 // Import supported languages configuration
-import { languages } from '@/modules/i18n/languages';
+import { languages, resolveSupportedLanguage } from '@/modules/i18n/languages';
 import {
   readUserPreference,
   subscribeToUserPreferences,
@@ -172,13 +172,34 @@ import {
 // The chosen language lives in auth.db so it follows the user between devices.
 // It is read synchronously from the preference mirror because i18n has to be
 // configured at module load, long before any request could resolve.
+const detectBrowserLanguage = (): string | null => {
+  if (typeof navigator === 'undefined') {
+    return null;
+  }
+
+  const candidates = Array.isArray(navigator.languages) && navigator.languages.length > 0
+    ? navigator.languages
+    : navigator.language
+      ? [navigator.language]
+      : [];
+
+  for (const candidate of candidates) {
+    const resolved = resolveSupportedLanguage(candidate);
+    if (resolved) {
+      return resolved;
+    }
+  }
+
+  return null;
+};
+
 const getSavedLanguage = (): string => {
   const saved = readUserPreference<string | null>('userLanguage', null);
   // Validate that the saved language is supported
   if (saved && languages.some(lang => lang.value === saved)) {
     return saved;
   }
-  return 'en';
+  return detectBrowserLanguage() ?? 'en';
 };
 
 // Initialize i18next

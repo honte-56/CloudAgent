@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 
-import { getConnection, guestSandboxesDb, userDb } from '@/modules/database/index.js';
+import { getConnection, guestSandboxesDb, userDb, userPreferencesDb } from '@/modules/database/index.js';
 
 import { createGuestDockerService } from './guest-docker.service.js';
 import {
@@ -56,6 +56,20 @@ export function createGuestSandboxesModule(options: { appRoot: string }) {
     },
     hashPassword: (password) => bcrypt.hash(password, 12),
     docker,
+    resolveDefaultLanguage: () => {
+      const configured = process.env.CLOUDCLI_DEFAULT_LANGUAGE?.trim();
+      if (configured) {
+        return configured;
+      }
+      const adminUser = userDb.getFirstUser();
+      if (!adminUser) {
+        return null;
+      }
+      const preferences = userPreferencesDb.getPreferences(adminUser.id);
+      return typeof preferences.userLanguage === 'string' && preferences.userLanguage.trim()
+        ? preferences.userLanguage.trim()
+        : null;
+    },
   });
 
   const router = createGuestSandboxesRouter(service);

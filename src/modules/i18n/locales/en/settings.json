@@ -1013,7 +1013,6 @@
   "guests": {
     "title": "Guest Sandbox Accounts",
     "description": "Share a temporary account that automatically routes into an isolated Docker container with its own workspace while reusing your host AI provider logins.",
-    "guestModeBadge": "Guest Sandbox",
     "runtime": {
       "title": "Docker Sandbox Runtime",
       "ready": "Ready",

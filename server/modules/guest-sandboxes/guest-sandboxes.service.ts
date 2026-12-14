@@ -112,6 +112,7 @@ type GuestSandboxesDependencies = {
   syncCredentials?: typeof syncGuestProviderCredentials;
   detectHostProviders?: typeof detectHostAvailableProviders;
   isPortFree?: (port: number) => Promise<boolean>;
+  resolveDefaultLanguage?: () => string | null;
 };
 
 function generateReadablePassword(length = 14): string {
@@ -357,6 +358,7 @@ export function createGuestSandboxesService(dependencies: GuestSandboxesDependen
         homePath: row.home_path,
         internalToken: row.internal_token,
         allowedProviders,
+        defaultLanguage: dependencies.resolveDefaultLanguage?.() ?? null,
       },
       { forceRecreate: options.forceRecreate },
     );
@@ -506,6 +508,7 @@ export function createGuestSandboxesService(dependencies: GuestSandboxesDependen
             homePath,
             internalToken,
             allowedProviders,
+            defaultLanguage: dependencies.resolveDefaultLanguage?.() ?? null,
           });
         }
       } catch (error) {

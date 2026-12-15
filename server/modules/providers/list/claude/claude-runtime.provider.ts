@@ -41,6 +41,7 @@ import {
   notifyUserIfEnabled
 } from '@/modules/notifications/index.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
+import { providerPlanUsageService } from '@/modules/providers/services/provider-plan-usage.service.js';
 import {
   getReportedClaudeContextWindow,
   rememberClaudeContextWindow
@@ -1394,6 +1395,9 @@ async function queryClaudeSDK(command: any, options: any = {}, ws: any, context:
     // Process streaming messages
     console.log('Starting async generator loop for session:', capturedSessionId || 'NEW');
     for await (const message of queryInstance) {
+      if (message.type === 'rate_limit_event' && 'rate_limit_info' in message && message.rate_limit_info) {
+        providerPlanUsageService.recordClaudeRateLimitEvent(message.rate_limit_info);
+      }
       if (message.type === 'system' && message.subtype === 'session_state_changed') {
         observeCliState(message.state);
       }

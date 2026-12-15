@@ -663,7 +663,10 @@ router.get(
   '/:provider/plan-usage',
   asyncHandler(async (req: Request, res: Response) => {
     const provider = parseProvider(req.params.provider);
-    const usage = await providerPlanUsageService.getPlanUsage(provider, { forceRefresh: req.query.refresh === 'true' });
+    const usage = await providerPlanUsageService.getPlanUsage(provider, {
+      forceRefresh: req.query.refresh === 'true',
+      allowProbeFallback: req.query.probe === 'true',
+    });
     res.json(createApiSuccessResponse(usage));
   }),
 );

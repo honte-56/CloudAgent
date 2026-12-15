@@ -5,6 +5,7 @@ import { afterEach, describe, it, vi } from 'vitest';
 
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
 import PlanUsageSection from '@/modules/chat/modals/PlanUsageSection';
+import { writeUserPreference } from '@/shared/userSettings';
 
 const planUsage = vi.fn();
 
@@ -263,4 +264,18 @@ it('renders cost modal with plan usage first, compact session tokens at bottom, 
   assert.ok(screen.getByText('gemini-4-carbon'));
   assert.equal(screen.queryByText('chat:misc.escClosesModal'), null);
   assert.equal(screen.queryByText('chat:misc.close'), null);
+});
+
+it('passes allowProbeFallback to Claude planUsage only when enabled in preferences', async () => {
+  planUsage.mockResolvedValue(respond({
+    provider: 'claude', status: 'ok', windows: [], source: 'cli', fetchedAt: new Date().toISOString(),
+  }));
+  writeUserPreference('uiPreferences', { claudeUsageProbeFallback: true });
+  try {
+    render(<PlanUsageSection provider="claude" />);
+    await waitFor(() => assert.equal(planUsage.mock.calls.length, 1));
+    assert.deepEqual(planUsage.mock.calls[0], ['claude', false, true]);
+  } finally {
+    writeUserPreference('uiPreferences', { claudeUsageProbeFallback: false });
+  }
 });

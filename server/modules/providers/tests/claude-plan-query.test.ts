@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { access } from 'node:fs/promises';
 import test from 'node:test';
 import type { query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import { queryClaudePlanUsage } from '@/modules/providers/services/claude-plan-query.service.js';
+import { probeClaudePlanUsage, queryClaudePlanUsage } from '@/modules/providers/services/claude-plan-query.service.js';
 
 for (const outcome of ['success', 'failure', 'timeout', 'startup-failure'] as const) {
   test(`CLI usage ${outcome} cleans up without sending a user prompt`, async () => {
@@ -39,3 +39,29 @@ for (const outcome of ['success', 'failure', 'timeout', 'startup-failure'] as co
     assert.deepEqual(messages, []);
   });
 }
+
+test('probeClaudePlanUsage captures rate_limit_event and cleans up', async () => {
+  let cwd = '';
+  let closed = false;
+  const createQuery = ((args: Parameters<typeof query>[0]) => {
+    cwd = args.options!.cwd!;
+    assert.equal(args.options!.maxTurns, 1);
+    assert.equal(args.options!.persistSession, false);
+    assert.deepEqual(args.options!.tools, []);
+    return {
+      close: () => { closed = true; },
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'system', subtype: 'init' };
+        yield {
+          type: 'rate_limit_event',
+          rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.25, resetsAt: 1797335400 } } },
+        };
+      },
+    };
+  }) as unknown as typeof query;
+
+  const info = await probeClaudePlanUsage({ createQuery, timeoutMs: 200 });
+  assert.deepEqual(info, { unifiedWindows: { five_hour: { utilization: 0.25, resetsAt: 1797335400 } } });
+  assert.equal(closed, true);
+  await assert.rejects(access(cwd), { code: 'ENOENT' });
+});

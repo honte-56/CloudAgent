@@ -92,3 +92,22 @@ export function useSetUiPreference(): UiPreferenceActions['setPreference'] {
   }
   return actions.setPreference;
 }
+
+/**
+ * Used by AccountContent and PlanUsageSection to read/toggle a single boolean
+ * preference while remaining safe in isolated unit tests rendered without
+ * UiPreferencesProvider.
+ */
+export function useUiPreferenceToggle(key: UiPreferenceKey): [boolean, (value: boolean) => void] {
+  const preferences = useContext(UiPreferencesStateContext);
+  const actions = useContext(UiPreferencesActionsContext);
+  if (preferences && actions) {
+    return [preferences[key], (value) => actions.setPreference(key, value)];
+  }
+  return [
+    readStoredUiPreferences()[key],
+    (value) => {
+      writeUserPreference('uiPreferences', { ...readStoredUiPreferences(), [key]: value });
+    },
+  ];
+}

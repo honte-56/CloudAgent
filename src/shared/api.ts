@@ -548,8 +548,18 @@ export const api = {
     capabilities: () => get('/api/providers/capabilities'),
     authStatus: (provider: string) =>
       get(`/api/providers/${encodeURIComponent(provider)}/auth/status`),
-    planUsage: (provider: string, forceRefresh = false) =>
-      queueRequest(`/api/providers/${encodeURIComponent(provider)}/plan-usage${forceRefresh ? '?refresh=true' : ''}`, { cache: 'no-store' }, 25_000, 'Usage query timed out. Please retry.'),
+    planUsage: (provider: string, forceRefresh = false, allowProbeFallback = false) => {
+      const params = new URLSearchParams();
+      if (forceRefresh) params.set('refresh', 'true');
+      if (allowProbeFallback) params.set('probe', 'true');
+      const queryString = params.toString();
+      return queueRequest(
+        `/api/providers/${encodeURIComponent(provider)}/plan-usage${queryString ? `?${queryString}` : ''}`,
+        { cache: 'no-store' },
+        25_000,
+        'Usage query timed out. Please retry.',
+      );
+    },
     cliStatus: (provider: string) =>
       get(`/api/providers/${encodeURIComponent(provider)}/cli`),
     updateCli: (provider: string) =>

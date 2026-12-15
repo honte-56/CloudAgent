@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   createProviderPlanUsageService,
   parseAntigravityQuota,
+  parseClaudeRateLimitEvent,
   parseClaudeUsageBody,
   parseCodexRateLimits,
 } from '@/modules/providers/services/provider-plan-usage.service.js';
@@ -108,7 +109,11 @@ test('manual refresh bypasses fresh cache, shares in-flight work and restarts ca
 
 test('unavailable CLI limits are explicit, never fabricated zero usage', async () => {
   for (const response of [{ ...usage(), rate_limits_available: false }, { ...usage(), rate_limits: {} }]) {
-    const service = createProviderPlanUsageService({ now: () => NOW, queryClaudeUsage: async () => response as SDKControlGetUsageResponse });
+    const service = createProviderPlanUsageService({
+      now: () => NOW,
+      queryClaudeUsage: async () => response as SDKControlGetUsageResponse,
+      readClaudeRateLimitSnapshot: async () => null,
+    });
     const result = await service.getPlanUsage('claude');
     assert.equal(result.status, 'unsupported');
     assert.deepEqual(result.windows, []);
@@ -118,16 +123,131 @@ test('unavailable CLI limits are explicit, never fabricated zero usage', async (
 test('CLI failure and timeout are sanitized and allow a later retry', async () => {
   for (const error of [new Error('secret stderr'), new AppError('timeout', { code: 'CLAUDE_USAGE_TIMEOUT', statusCode: 504 })]) {
     let fail = true;
-    const service = createProviderPlanUsageService({ now: () => NOW, queryClaudeUsage: async () => {
-      if (fail) throw error;
-      return usage();
-    } });
+    const service = createProviderPlanUsageService({
+      now: () => NOW,
+      queryClaudeUsage: async () => {
+        if (fail) throw error;
+        return usage();
+      },
+      readClaudeRateLimitSnapshot: async () => null,
+    });
     const result = await service.getPlanUsage('claude');
     assert.equal(result.status, error instanceof AppError ? 'timeout' : 'error');
     assert.equal(JSON.stringify(result).includes('secret'), false);
     fail = false;
     assert.equal((await service.getPlanUsage('claude')).status, 'ok');
   }
+});
+
+test('parseClaudeRateLimitEvent maps unifiedWindows fractions and single-window updates', () => {
+  const unified = parseClaudeRateLimitEvent({
+    status: 'allowed',
+    unifiedWindows: {
+      five_hour: { utilization: 0.23, resetsAt: Math.floor(NOW / 1000) + 3600 },
+      seven_day: { utilization: 0.29, resetsAt: Math.floor(NOW / 1000) - 60 },
+    },
+  }, NOW);
+
+  assert.deepEqual(unified.map((w) => [w.id, w.usedPercent, w.resetsAt]), [
+    ['five_hour', 23, new Date(NOW + 3_600_000).toISOString()],
+    ['weekly', 0, null],
+  ]);
+
+  const merged = parseClaudeRateLimitEvent({
+    rateLimitType: 'seven_day',
+    utilization: 0.45,
+    resetsAt: Math.floor(NOW / 1000) + 86_400,
+  }, NOW, unified);
+
+  assert.deepEqual(merged.map((w) => [w.id, w.usedPercent]), [
+    ['five_hour', 23],
+    ['weekly', 45],
+  ]);
+});
+
+test('Claude falls back to recorded rate_limit_event snapshot when CLI usage is unavailable', async () => {
+  let now = NOW;
+  let persisted: unknown = null;
+  const service = createProviderPlanUsageService({
+    now: () => now,
+    queryClaudeUsage: async () => ({
+      subscription_type: null,
+      rate_limits_available: false,
+      rate_limits: null,
+    }) as SDKControlGetUsageResponse,
+    readClaudeRateLimitSnapshot: async () => persisted as never,
+    writeClaudeRateLimitSnapshot: async (_file, snapshot) => { persisted = snapshot; },
+  });
+
+  service.recordClaudeRateLimitEvent({
+    unifiedWindows: {
+      five_hour: { utilization: 0.23, resetsAt: Math.floor(NOW / 1000) + 3600 },
+      seven_day: { utilization: 0.29, resetsAt: Math.floor(NOW / 1000) + 86_400 },
+    },
+  });
+
+  now += 60_000;
+  const result = await service.getPlanUsage('claude');
+  assert.equal(result.status, 'ok');
+  assert.equal(result.source, 'session-log');
+  assert.equal(result.fetchedAt, new Date(NOW).toISOString());
+  assert.deepEqual(result.windows.map((w) => [w.id, w.usedPercent]), [
+    ['five_hour', 23],
+    ['weekly', 29],
+  ]);
+});
+
+test('Claude active probe fallback skips probing when a recent snapshot exists and probes on refresh or stale snapshot', async () => {
+  let now = NOW;
+  let probeCalls = 0;
+  const service = createProviderPlanUsageService({
+    now: () => now,
+    queryClaudeUsage: async () => ({
+      subscription_type: null,
+      rate_limits_available: false,
+      rate_limits: null,
+    }) as SDKControlGetUsageResponse,
+    probeClaudeUsage: async () => {
+      probeCalls += 1;
+      return {
+        unifiedWindows: {
+          five_hour: { utilization: 0.31, resetsAt: Math.floor(now / 1000) + 3600 },
+          seven_day: { utilization: 0.42, resetsAt: Math.floor(now / 1000) + 86_400 },
+        },
+      };
+    },
+    readClaudeRateLimitSnapshot: async () => null,
+    writeClaudeRateLimitSnapshot: async () => {},
+  });
+
+  // Record a passive snapshot first.
+  service.recordClaudeRateLimitEvent({
+    unifiedWindows: {
+      five_hour: { utilization: 0.2, resetsAt: Math.floor(NOW / 1000) + 3600 },
+    },
+  });
+
+  // Within 5 minutes and not forced: uses the recent passive snapshot without probing.
+  now += 60_000;
+  const recent = await service.getPlanUsage('claude', { allowProbeFallback: true });
+  assert.equal(probeCalls, 0);
+  assert.equal(recent.source, 'session-log');
+  assert.equal(recent.windows[0].usedPercent, 20);
+
+  // Manual refresh with probe fallback enabled: runs the probe and caches the live result.
+  const probed = await service.getPlanUsage('claude', { forceRefresh: true, allowProbeFallback: true });
+  assert.equal(probeCalls, 1);
+  assert.equal(probed.status, 'ok');
+  assert.equal(probed.source, 'cli');
+  assert.deepEqual(probed.windows.map((w) => [w.id, w.usedPercent]), [
+    ['five_hour', 31],
+    ['weekly', 42],
+  ]);
+
+  // Subsequent non-refresh call within 5 minutes hits the cache.
+  now += 60_000;
+  assert.deepEqual(await service.getPlanUsage('claude', { allowProbeFallback: true }), probed);
+  assert.equal(probeCalls, 1);
 });
 
 test('a failed live Codex query preserves the original log timestamp and identifies its fallback', async () => {

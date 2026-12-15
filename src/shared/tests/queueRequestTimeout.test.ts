@@ -12,8 +12,15 @@ test('only manual usage refresh sends the cache bypass flag', async () => {
   const response = await api.providers.planUsage('claude');
   assert.equal(response.headers.get('Date'), serverDate);
   await api.providers.planUsage('claude', true);
+  await api.providers.planUsage('claude', false, true);
+  await api.providers.planUsage('claude', true, true);
   const urls = (fetchMock.mock.calls as unknown as [string, RequestInit][]).map(call => call[0]);
-  assert.deepEqual(urls, ['/api/providers/claude/plan-usage', '/api/providers/claude/plan-usage?refresh=true']);
+  assert.deepEqual(urls, [
+    '/api/providers/claude/plan-usage',
+    '/api/providers/claude/plan-usage?refresh=true',
+    '/api/providers/claude/plan-usage?probe=true',
+    '/api/providers/claude/plan-usage?refresh=true&probe=true',
+  ]);
   assert.ok((fetchMock.mock.calls as unknown as [string, RequestInit][]).every(([, options]) => options.cache === 'no-store'));
 });
 

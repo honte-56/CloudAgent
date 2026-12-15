@@ -552,6 +552,10 @@
         "settings_file": "To use the subscription, remove {{variable}} from the \"env\" block of ~/.claude/settings.json."
       }
     },
+    "usageProbe": {
+      "title": "Active quota probe fallback",
+      "description": "When the standard Claude usage endpoint is unavailable (such as with a long-lived OAuth token) and no recent session snapshot exists or you manually refresh, send a minimal Haiku request to read 5-hour and 7-day quota headers. Uses a tiny amount of tokens."
+    },
     "login": {
       "title": "Login",
       "reAuthenticate": "Re-authenticate",

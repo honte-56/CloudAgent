@@ -1,7 +1,9 @@
 import { AlertTriangle, LogIn } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import SettingsToggle from '@/modules/settings/SettingsToggle';
 import ProviderCliVersion from '@/modules/settings/tabs/agents-settings/sections/content/ProviderCliVersion';
+import { useUiPreferenceToggle } from '@/shared/context/UiPreferencesContext';
 import { Badge, Button, LLMProviderLogo } from '@/shared/ui';
 import type { AgentProvider, ProviderAuthStatus, ProviderAuthSubscriptionOverride } from '@/shared/types';
 
@@ -109,6 +111,7 @@ function SubscriptionOverrideNotice({ override }: SubscriptionOverrideNoticeProp
 /** Rendered by AgentCategoryContentSection for the "account" category to show sign-in state for one provider. */
 export default function AccountContent({ agent, authStatus, onLogin }: AccountContentProps) {
   const { t } = useTranslation('settings');
+  const [claudeUsageProbeFallback, setClaudeUsageProbeFallback] = useUiPreferenceToggle('claudeUsageProbeFallback');
   const config = agentConfig[agent];
 
   return (
@@ -171,6 +174,26 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
             textClass={config.textClass}
             subtextClass={config.subtextClass}
           />
+
+          {agent === 'claude' && (
+            <div className="border-t border-border/50 pt-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className={`font-medium ${config.textClass}`}>
+                    {t('agents.usageProbe.title')}
+                  </div>
+                  <div className={`text-sm ${config.subtextClass}`}>
+                    {t('agents.usageProbe.description')}
+                  </div>
+                </div>
+                <SettingsToggle
+                  checked={claudeUsageProbeFallback}
+                  onChange={setClaudeUsageProbeFallback}
+                  ariaLabel={t('agents.usageProbe.title')}
+                />
+              </div>
+            </div>
+          )}
 
           {authStatus.method !== 'api_key' && (
             <div className="border-t border-border/50 pt-4">

@@ -487,6 +487,10 @@
         "unconfirmed": "伺服器沒有回應（{{error}}）。更新可能已經執行；上方是伺服器最後回報的版本。"
       }
     },
+    "usageProbe": {
+      "title": "長期憑證用量主動探測",
+      "description": "當常規 Claude 用量介面不可用（例如使用長期 OAuth Token）且沒有近期對話快照或手動重新整理時，傳送一次極簡 Haiku 請求以取得 5 小時和 7 天配額。會消耗極少量 Token。"
+    },
     "login": {
       "title": "登入",
       "reAuthenticate": "重新驗證",

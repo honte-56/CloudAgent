@@ -60,15 +60,19 @@ async function withProviderServer(
   }
 }
 
-test('usage route bypasses cache only for an explicit refresh request', async (t) => {
+test('usage route bypasses cache only for an explicit refresh request and forwards probe flag', async (t) => {
   const getUsage = t.mock.method(providerPlanUsageService, 'getPlanUsage', async () => ({ status: 'ok', windows: [] }));
   await withProviderServer(async baseUrl => {
-    for (const suffix of ['', '?refresh=false', '?refresh=true']) {
+    for (const suffix of ['', '?refresh=false', '?refresh=true', '?probe=true', '?refresh=true&probe=true']) {
       const response = await fetch(`${baseUrl}/api/providers/claude/plan-usage${suffix}`);
       assert.equal(response.status, 200);
     }
     assert.deepEqual(getUsage.mock.calls.map(call => call.arguments), [
-      ['claude', { forceRefresh: false }], ['claude', { forceRefresh: false }], ['claude', { forceRefresh: true }],
+      ['claude', { forceRefresh: false, allowProbeFallback: false }],
+      ['claude', { forceRefresh: false, allowProbeFallback: false }],
+      ['claude', { forceRefresh: true, allowProbeFallback: false }],
+      ['claude', { forceRefresh: false, allowProbeFallback: true }],
+      ['claude', { forceRefresh: true, allowProbeFallback: true }],
     ]);
   });
 });

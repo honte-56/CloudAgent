@@ -16,6 +16,7 @@ export type UiPreferences = {
   sidebarVisible: boolean;
   keepProjectsExpanded: boolean;
   voiceEnabled: boolean;
+  claudeUsageProbeFallback: boolean;
 };
 
 export type UiPreferenceKey = keyof UiPreferences;
@@ -31,6 +32,7 @@ const DEFAULTS: UiPreferences = {
   sidebarVisible: true,
   keepProjectsExpanded: false,
   voiceEnabled: false,
+  claudeUsageProbeFallback: false,
 };
 
 const PREFERENCE_KEYS = Object.keys(DEFAULTS) as UiPreferenceKey[];

@@ -517,6 +517,10 @@
         "unconfirmed": "服务器没有返回响应（{{error}}）。更新可能已经运行；上方是服务器最后报告的版本。"
       }
     },
+    "usageProbe": {
+      "title": "长期凭证用量主动探测",
+      "description": "当常规 Claude 用量接口不可用（例如使用长期 OAuth Token）且没有近期对话快照或手动刷新时，发送一次极简 Haiku 请求以获取 5 小时和 7 天配额。会消耗极少量 Token。"
+    },
     "login": {
       "title": "登录",
       "reAuthenticate": "重新认证",

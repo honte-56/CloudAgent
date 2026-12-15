@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Gauge, RefreshCw } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { useUiPreferenceToggle } from '@/shared/context/UiPreferencesContext';
 
 type PlanUsageWindow = {
   id: string;
@@ -96,6 +97,7 @@ const formatDuration = (deltaMs: number) => {
  */
 export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
   const { t } = useTranslation('chat');
+  const [claudeUsageProbeFallback] = useUiPreferenceToggle('claudeUsageProbeFallback');
   // Advance the displayed age/countdown while open without querying usage again.
   const [clockMs, setClockMs] = useState(() => performance.now());
   useEffect(() => {
@@ -116,7 +118,9 @@ export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
     setLoading(true);
     setFailed(false);
     try {
-      const response = await api.providers.planUsage(provider, forceRefresh);
+      const response = provider === 'claude' && claudeUsageProbeFallback
+        ? await api.providers.planUsage(provider, forceRefresh, true)
+        : await api.providers.planUsage(provider, forceRefresh);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
@@ -139,7 +143,7 @@ export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
     } finally {
       setLoading(false);
     }
-  }, [provider]);
+  }, [claudeUsageProbeFallback, provider]);
 
   useEffect(() => {
     setSnapshot(lastSuccessfulUsage.get(provider ?? '') ?? null);

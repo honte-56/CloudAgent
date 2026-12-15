@@ -10,7 +10,10 @@ import {
   type AntigravityPlanUsagePayload,
 } from '@/modules/providers/services/antigravity-plan-query.service.js';
 import { queryCodexPlanUsage } from '@/modules/providers/services/codex-plan-query.service.js';
-import { queryClaudePlanUsage } from '@/modules/providers/services/claude-plan-query.service.js';
+import {
+  probeClaudePlanUsage,
+  queryClaudePlanUsage,
+} from '@/modules/providers/services/claude-plan-query.service.js';
 
 type PlanUsageWindow = {
   id: string;
@@ -36,6 +39,11 @@ type PlanUsageResult = {
   message?: string;
 };
 
+type ClaudeRateLimitSnapshot = {
+  windows: PlanUsageWindow[];
+  recordedAt: string;
+};
+
 type FileTail = { content: string; isComplete: boolean };
 
 type ProviderPlanUsageServiceDependencies = {
@@ -43,7 +51,10 @@ type ProviderPlanUsageServiceDependencies = {
   now: () => number;
   queryAntigravityUsage: typeof queryAntigravityPlanUsage;
   queryClaudeUsage: typeof queryClaudePlanUsage;
+  probeClaudeUsage: typeof probeClaudePlanUsage;
   queryCodexUsage: typeof queryCodexPlanUsage;
+  readClaudeRateLimitSnapshot: (filePath: string) => Promise<ClaudeRateLimitSnapshot | null>;
+  writeClaudeRateLimitSnapshot: (filePath: string, snapshot: ClaudeRateLimitSnapshot) => Promise<void>;
   readTextFileTail: (filePath: string, maxBytes: number) => Promise<FileTail>;
   readDirectory: (directoryPath: string) => Promise<Dirent[]>;
   statMtimeMs: (filePath: string) => Promise<number>;
@@ -77,7 +88,46 @@ const defaultDependencies: ProviderPlanUsageServiceDependencies = {
   now: () => Date.now(),
   queryAntigravityUsage: queryAntigravityPlanUsage,
   queryClaudeUsage: queryClaudePlanUsage,
+  probeClaudeUsage: probeClaudePlanUsage,
   queryCodexUsage: queryCodexPlanUsage,
+  readClaudeRateLimitSnapshot: async (filePath) => {
+    try {
+      const raw = await fsp.readFile(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as AnyRecord;
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.windows) || typeof parsed.recordedAt !== 'string') {
+        return null;
+      }
+      const recordedAt = toIsoFromDateLike(parsed.recordedAt);
+      if (!recordedAt) {
+        return null;
+      }
+      const windows: PlanUsageWindow[] = [];
+      for (const item of parsed.windows) {
+        if (!item || typeof item !== 'object') continue;
+        const entry = item as AnyRecord;
+        const usedPercent = readFiniteNumber(entry.usedPercent);
+        if (typeof entry.id !== 'string' || usedPercent === null) continue;
+        const windowMinutes = entry.windowMinutes === null ? null : readFiniteNumber(entry.windowMinutes);
+        windows.push({
+          id: entry.id,
+          windowMinutes,
+          usedPercent: clampPercent(usedPercent),
+          resetsAt: toIsoFromDateLike(entry.resetsAt),
+        });
+      }
+      return windows.length > 0 ? { windows, recordedAt } : null;
+    } catch {
+      return null;
+    }
+  },
+  writeClaudeRateLimitSnapshot: async (filePath, snapshot) => {
+    try {
+      await fsp.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+      await fsp.writeFile(filePath, JSON.stringify(snapshot), 'utf8');
+    } catch {
+      // Snapshot persistence is best-effort and must never disrupt chat turns.
+    }
+  },
   readTextFileTail: async (filePath, maxBytes) => {
     const handle = await fsp.open(filePath, 'r');
     try {
@@ -182,6 +232,110 @@ export function parseClaudeUsageBody(body: unknown, nowMs: number): PlanUsageWin
     });
   }
   return windows;
+}
+
+function normalizeClaudeRateLimitPercent(value: unknown): number | null {
+  const raw = readFiniteNumber(value);
+  if (raw === null || raw < 0) {
+    return null;
+  }
+  // Anthropic's unified rate-limit headers report utilization as a 0..1 fraction.
+  const percent = raw <= 1 ? raw * 100 : raw;
+  return Math.round(clampPercent(percent) * 10) / 10;
+}
+
+function normalizeClaudeRateLimitReset(value: unknown): string | null {
+  const seconds = readFiniteNumber(value);
+  if (seconds !== null) {
+    const ms = seconds * 1000;
+    return Number.isFinite(ms) && ms <= 8.64e15 ? new Date(ms).toISOString() : null;
+  }
+  return toIsoFromDateLike(value);
+}
+
+function resolveSnapshotWindows(windows: PlanUsageWindow[], nowMs: number): PlanUsageWindow[] {
+  return windows.map((window) => {
+    const resetMs = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
+    const expired = Number.isFinite(resetMs) && resetMs <= nowMs;
+    return {
+      ...window,
+      usedPercent: expired ? 0 : clampPercent(window.usedPercent),
+      resetsAt: expired ? null : window.resetsAt,
+    };
+  });
+}
+
+/**
+ * Used by the usage service and its tests to normalize Claude SDK
+ * `rate_limit_event` payloads (sourced from Anthropic response headers) into
+ * CloudAgent's plan-usage window shape.
+ */
+export function parseClaudeRateLimitEvent(
+  rateLimitInfo: unknown,
+  nowMs: number,
+  existingWindows: PlanUsageWindow[] = [],
+): PlanUsageWindow[] {
+  if (!rateLimitInfo || typeof rateLimitInfo !== 'object') {
+    return [];
+  }
+
+  const record = rateLimitInfo as AnyRecord;
+  const unified = record.unifiedWindows && typeof record.unifiedWindows === 'object'
+    ? record.unifiedWindows as AnyRecord
+    : null;
+
+  if (unified) {
+    const windows: PlanUsageWindow[] = [];
+    for (const definition of CLAUDE_WINDOWS) {
+      const entry = unified[definition.key];
+      if (!entry || typeof entry !== 'object') {
+        continue;
+      }
+      const usedPercent = normalizeClaudeRateLimitPercent((entry as AnyRecord).utilization);
+      if (usedPercent === null) {
+        continue;
+      }
+      const resetsAt = normalizeClaudeRateLimitReset((entry as AnyRecord).resetsAt ?? (entry as AnyRecord).resets_at);
+      const resetMs = resetsAt ? Date.parse(resetsAt) : NaN;
+      const expired = Number.isFinite(resetMs) && resetMs <= nowMs;
+      windows.push({
+        id: definition.id,
+        windowMinutes: definition.windowMinutes,
+        usedPercent: expired ? 0 : usedPercent,
+        resetsAt: expired ? null : resetsAt,
+      });
+    }
+    if (windows.length > 0) {
+      return windows;
+    }
+  }
+
+  // Fallback for single-window rate_limit_event payloads without unifiedWindows.
+  const rateLimitType = typeof record.rateLimitType === 'string' ? record.rateLimitType : null;
+  const matchedDefinition = rateLimitType ? CLAUDE_WINDOWS.find((item) => item.key === rateLimitType) : null;
+  const usedPercent = normalizeClaudeRateLimitPercent(record.utilization);
+  if (!matchedDefinition || usedPercent === null) {
+    return [];
+  }
+
+  const resetsAt = normalizeClaudeRateLimitReset(record.resetsAt ?? record.resets_at);
+  const resetMs = resetsAt ? Date.parse(resetsAt) : NaN;
+  const expired = Number.isFinite(resetMs) && resetMs <= nowMs;
+  const updatedWindow: PlanUsageWindow = {
+    id: matchedDefinition.id,
+    windowMinutes: matchedDefinition.windowMinutes,
+    usedPercent: expired ? 0 : usedPercent,
+    resetsAt: expired ? null : resetsAt,
+  };
+
+  const mergedById = new Map<string, PlanUsageWindow>(
+    resolveSnapshotWindows(existingWindows, nowMs).map((window) => [window.id, window]),
+  );
+  mergedById.set(updatedWindow.id, updatedWindow);
+
+  return CLAUDE_WINDOWS
+    .map((definition) => mergedById.get(definition.id))
+    .filter((window): window is PlanUsageWindow => Boolean(window));
 }
 
 /**
@@ -309,37 +463,160 @@ export function createProviderPlanUsageService(
   // Reopening the panel shares successful results for five minutes after completion.
   let claudeCache: { result: PlanUsageResult; expiresAt: number } | null = null;
   // Concurrent cache misses share one CLI process.
-  let claudeInFlight: Promise<PlanUsageResult> | null = null;
-  async function fetchClaudePlanUsage(): Promise<PlanUsageResult> {
+  let claudeInFlight: { promise: Promise<PlanUsageResult>; allowProbeFallback: boolean } | null = null;
+  // Latest Claude rate_limit_event snapshot observed from chat turns or a probe.
+  let claudeRateLimitSnapshot: ClaudeRateLimitSnapshot | null = null;
+  let claudeSnapshotLoaded = false;
+
+  const getClaudeSnapshotPath = () => path.join(dependencies.getHomeDirectory(), '.cloudcli', 'claude-rate-limit-snapshot.json');
+
+  async function loadClaudeRateLimitSnapshot(): Promise<ClaudeRateLimitSnapshot | null> {
+    if (!claudeSnapshotLoaded) {
+      claudeSnapshotLoaded = true;
+      const diskSnapshot = await dependencies.readClaudeRateLimitSnapshot(getClaudeSnapshotPath());
+      if (!claudeRateLimitSnapshot && diskSnapshot) {
+        claudeRateLimitSnapshot = diskSnapshot;
+      }
+    }
+    return claudeRateLimitSnapshot;
+  }
+
+  function recordClaudeRateLimitEvent(rateLimitInfo: unknown): PlanUsageWindow[] {
+    const now = dependencies.now();
+    const windows = parseClaudeRateLimitEvent(rateLimitInfo, now, claudeRateLimitSnapshot?.windows ?? []);
+    if (windows.length === 0) {
+      return [];
+    }
+    const snapshot: ClaudeRateLimitSnapshot = {
+      windows,
+      recordedAt: new Date(now).toISOString(),
+    };
+    claudeRateLimitSnapshot = snapshot;
+    claudeSnapshotLoaded = true;
+    void dependencies.writeClaudeRateLimitSnapshot(getClaudeSnapshotPath(), snapshot);
+    return windows;
+  }
+
+  function buildClaudeSnapshotResult(
+    snapshot: ClaudeRateLimitSnapshot,
+    nowMs: number,
+    message?: string,
+  ): PlanUsageResult {
+    return {
+      ...emptyResult('claude', 'ok', message),
+      windows: resolveSnapshotWindows(snapshot.windows, nowMs),
+      source: 'session-log',
+      fetchedAt: snapshot.recordedAt,
+    };
+  }
+
+  function isTimeoutError(error: unknown): boolean {
+    return error instanceof AppError
+      && (error.code === 'CLAUDE_USAGE_TIMEOUT' || error.code === 'CLAUDE_CONTROL_TIMEOUT');
+  }
+
+  async function fetchClaudePlanUsage(forceRefresh: boolean, allowProbeFallback: boolean): Promise<PlanUsageResult> {
+    let fallbackStatus: PlanUsageStatus = 'unsupported';
+    let planName: string | null = null;
+
     try {
       const usage = await dependencies.queryClaudeUsage();
-      const windows = parseClaudeUsageBody(usage.rate_limits, dependencies.now());
-      return {
-        ...emptyResult('claude', usage.rate_limits_available && windows.length ? 'ok' : 'unsupported'),
-        planName: formatPlanName(usage.subscription_type),
-        windows: usage.rate_limits_available ? windows : [],
-        source: 'cli',
-        fetchedAt: new Date(dependencies.now()).toISOString(),
-      };
+      planName = formatPlanName(usage.subscription_type);
+      const now = dependencies.now();
+      const windows = parseClaudeUsageBody(usage.rate_limits, now);
+      if (usage.rate_limits_available && windows.length > 0) {
+        return {
+          ...emptyResult('claude', 'ok'),
+          planName,
+          windows,
+          source: 'cli',
+          fetchedAt: new Date(now).toISOString(),
+        };
+      }
     } catch (error) {
       // Do not surface CLI stderr or credential-related errors verbatim to the UI.
-      return emptyResult('claude', error instanceof AppError && error.code === 'CLAUDE_USAGE_TIMEOUT' ? 'timeout' : 'error');
+      fallbackStatus = isTimeoutError(error) ? 'timeout' : 'error';
     }
+
+    const snapshot = await loadClaudeRateLimitSnapshot();
+    const now = dependencies.now();
+
+    if (allowProbeFallback) {
+      const snapshotAgeMs = snapshot ? now - Date.parse(snapshot.recordedAt) : Infinity;
+      if (!forceRefresh && snapshot && snapshot.windows.length > 0 && snapshotAgeMs < PLAN_USAGE_CACHE_MS) {
+        return { ...buildClaudeSnapshotResult(snapshot, now), planName };
+      }
+
+      try {
+        const probeInfo = await dependencies.probeClaudeUsage();
+        const probeNow = dependencies.now();
+        const probeWindows = recordClaudeRateLimitEvent(probeInfo);
+        if (probeWindows.length > 0) {
+          return {
+            ...emptyResult('claude', 'ok'),
+            planName,
+            windows: probeWindows,
+            source: 'cli',
+            fetchedAt: new Date(probeNow).toISOString(),
+          };
+        }
+      } catch (error) {
+        if (snapshot && snapshot.windows.length > 0) {
+          return {
+            ...buildClaudeSnapshotResult(
+              snapshot,
+              dependencies.now(),
+              'Live quota probe failed; showing the last recorded session data.',
+            ),
+            planName,
+          };
+        }
+        return emptyResult('claude', isTimeoutError(error) ? 'timeout' : 'error');
+      }
+    }
+
+    if (snapshot && snapshot.windows.length > 0) {
+      return {
+        ...buildClaudeSnapshotResult(snapshot, dependencies.now()),
+        planName,
+      };
+    }
+
+    if (fallbackStatus !== 'unsupported') {
+      return emptyResult('claude', fallbackStatus);
+    }
+
+    return {
+      ...emptyResult('claude', 'unsupported'),
+      planName,
+      source: 'cli',
+      fetchedAt: new Date(dependencies.now()).toISOString(),
+    };
   }
-  function getClaudePlanUsage(forceRefresh: boolean): Promise<PlanUsageResult> {
+
+  function getClaudePlanUsage(forceRefresh: boolean, allowProbeFallback: boolean): Promise<PlanUsageResult> {
     if (!forceRefresh && claudeCache && dependencies.now() < claudeCache.expiresAt) {
       return Promise.resolve(claudeCache.result);
     }
     claudeCache = null;
-    claudeInFlight ??= fetchClaudePlanUsage()
-      .then(result => {
-        if (result.status === 'ok') {
-          claudeCache = { result, expiresAt: dependencies.now() + PLAN_USAGE_CACHE_MS };
-        }
-        return result;
-      })
-      .finally(() => { claudeInFlight = null; });
-    return claudeInFlight;
+    if (!claudeInFlight || (allowProbeFallback && !claudeInFlight.allowProbeFallback)) {
+      const request = fetchClaudePlanUsage(forceRefresh, allowProbeFallback)
+        .then(result => {
+          // Only live CLI/probe results enter the five-minute cache so fresh
+          // passive rate_limit_event updates from new chats show up immediately.
+          if (result.status === 'ok' && result.source === 'cli') {
+            claudeCache = { result, expiresAt: dependencies.now() + PLAN_USAGE_CACHE_MS };
+          }
+          return result;
+        })
+        .finally(() => {
+          if (claudeInFlight?.promise === request) {
+            claudeInFlight = null;
+          }
+        });
+      claudeInFlight = { promise: request, allowProbeFallback };
+    }
+    return claudeInFlight.promise;
   }
 
   // Codex uses the same five-minute policy, but only live results enter cache.
@@ -469,9 +746,13 @@ export function createProviderPlanUsageService(
   }
 
   return {
-    async getPlanUsage(provider: string, { forceRefresh = false } = {}): Promise<PlanUsageResult> {
+    recordClaudeRateLimitEvent,
+    async getPlanUsage(
+      provider: string,
+      { forceRefresh = false, allowProbeFallback = false } = {},
+    ): Promise<PlanUsageResult> {
       if (provider === 'claude') {
-        return getClaudePlanUsage(forceRefresh);
+        return getClaudePlanUsage(forceRefresh, allowProbeFallback);
       }
       if (provider === 'codex') {
         return getLiveCodexPlanUsage(forceRefresh);

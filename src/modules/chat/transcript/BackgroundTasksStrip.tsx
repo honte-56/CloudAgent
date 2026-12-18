@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { X } from 'lucide-react';
 
-import type { BackgroundTaskSummary, ChatMessage } from '@/shared/types';
+import type { BackgroundTaskSummary, TimelineItem } from '@/shared/types';
 import {
   describeWorkflowAgent,
   findCurrentWorkflowAgent,
@@ -16,66 +16,49 @@ import { parseToolPayload } from '@/modules/chat/utils/messageTransforms';
 import { parseWorkflowMeta } from '@/modules/chat/utils/workflowScriptMeta';
 
 type BackgroundTasksStripProps = {
-  /** Every loaded row of the session, not the visible window: a task launched pages ago is still running. */
-  messages: ChatMessage[];
-  /**
-   * The session's running tasks as the activity map has them — from the
-   * running-sessions poll after a reload, or the rows themselves once the
-   * turn ended. A task whose launch row is on a page not loaded yet has no
-   * row to draw from and is listed from here, so it can still be stopped.
-   */
+  /** Loaded timeline items of the session. */
+  items: TimelineItem[];
+  /** Running tasks reported by the activity map for launches outside the loaded window. */
   tasks?: BackgroundTaskSummary[];
   /** The session the tasks belong to, which `chat.stop-task` names; null before one exists. */
   sessionId: string | null;
   /** The chat websocket's send, for stopping a task. */
   sendMessage: (message: unknown) => void;
-  /**
-   * Brings a row into view. Owned by the pane's session state because the
-   * row may sit outside the visible window or in an unmounted lazy row, so
-   * it takes more than an element lookup to reach it.
-   */
-  onReveal: (message: ChatMessage) => void;
-  /** Loads the rest of the transcript, for a task whose launch row is not loaded yet. */
+  /** Scrolls the virtualized timeline directly to this launch item. */
+  onReveal: (item: TimelineItem) => void;
+  /** Loads older timeline pages for a task whose launch item is not loaded yet. */
   onLoadAll: () => void;
   /** Opens this launch in the read-only progress sidebar without leaving the parent conversation. */
   onOpenTask?: (toolUseId: string, title: string) => void;
 };
 
 /** The one-line description the launch was given, as the card reads it. */
-function readLaunchDescription(message: ChatMessage): string {
-  if (message.workflow?.description) {
-    return message.workflow.description;
+function readLaunchDescription(item: TimelineItem): string {
+  if (item.workflow?.description) {
+    return item.workflow.description;
   }
-  const input = parseToolPayload(message.toolInput);
+  const input = parseToolPayload(item.toolInput);
   const { description, script } = input && typeof input === 'object'
     ? (input as { description?: unknown; script?: unknown })
     : { description: undefined, script: undefined };
   if (typeof description === 'string' && description) {
     return description;
   }
-  // The CLI sets a workflow's description in the script's `meta` header, not
-  // in the tool input, and reports it back as the run's first summary.
   return typeof script === 'string' ? parseWorkflowMeta(script).description ?? '' : '';
 }
 
 /** What one running task's chip says: its kind, its name, and how far it has got. */
-function describeTask(message: ChatMessage, t: TFunction) {
-  const live = message.taskStatus;
-  const name = message.toolName === 'Workflow'
-    ? message.workflow?.name || live?.workflowName || ''
-    : message.subagent?.description || live?.description || '';
-  const kind = message.toolName === 'Workflow'
+function describeTask(item: TimelineItem, t: TFunction) {
+  const live = item.taskStatus;
+  const name = item.toolName === 'Workflow'
+    ? item.workflow?.name || live?.workflowName || ''
+    : item.subagent?.description || live?.description || '';
+  const kind = item.toolName === 'Workflow'
     ? t('workflow.title', 'Workflow')
-    : message.toolName === 'Bash'
+    : item.toolName === 'Bash'
       ? t('workflow.backgroundCommand', 'Command')
       : t('workflow.backgroundAgent', 'Agent');
 
-  // A workflow reports on each agent it spawned — "2/6 agents · audit:sidebar"
-  // says how many have finished and the one it is on. Short of that, its own
-  // summary, unless it merely restates the launch's description (a workflow's
-  // progress opens with it) or the chip's name — that says nothing new and it
-  // is long. An agent reports only what it has spent. The history-loaded agent
-  // counts stand in for a workflow the live stream has not described yet.
   let agentsProgress = '';
   if (live?.agents?.length) {
     const finished = live.agents.filter((agent) => agent.state === 'done' || agent.state === 'failed').length;
@@ -85,33 +68,27 @@ function describeTask(message: ChatMessage, t: TFunction) {
       agentsProgress += ` · ${describeWorkflowAgent(current)}`;
     }
   }
-  const description = readLaunchDescription(message);
+  const description = readLaunchDescription(item);
   const summary = live?.summary && live.summary !== description && live.summary !== name ? live.summary : '';
   const progress = agentsProgress
     || summary
     || (live?.usage ? `${live.usage.toolUses} ${live.usage.toolUses === 1 ? 'tool' : 'tools'}` : '')
-    || (message.workflow && message.workflow.agentCounts.total > 0
-      ? `${message.workflow.agentCounts.completed + message.workflow.agentCounts.failed}/${message.workflow.agentCounts.total}`
+    || (item.workflow && item.workflow.agentCounts.total > 0
+      ? `${item.workflow.agentCounts.completed + item.workflow.agentCounts.failed}/${item.workflow.agentCounts.total}`
       : '');
 
   return { kind, name, progress };
 }
 
 /**
- * Rendered by chat's ChatMessagesPane above the transcript: one chip per
- * background task — workflow, agent or command — that is still running, each
- * opening its progress panel (or revealing its card) when clicked and stoppable from its ✕. Renders
- * nothing while nothing runs, which is most of the time.
+ * Used by MessagesTimeline to show one chip per running background task
+ * (workflow, agent, or backgrounded command) above the timeline.
  */
-export const BackgroundTasksStrip = memo(({ messages, tasks, sessionId, sendMessage, onReveal, onLoadAll, onOpenTask }: BackgroundTasksStripProps) => {
+export const BackgroundTasksStrip = memo(({ items, tasks, sessionId, sendMessage, onReveal, onLoadAll, onOpenTask }: BackgroundTasksStripProps) => {
   const { t } = useTranslation();
-  const running = listRunningBackgroundLaunches(messages);
-  // A loaded row that has a word on its task — settled or not — is the word;
-  // a task whose row is not loaded, or is loaded without one (a backgrounded
-  // command's launch row from history says nothing until the poll does), is
-  // drawn from the map.
+  const running = listRunningBackgroundLaunches(items);
   const settledToolIds = new Set(
-    messages.filter((message) => readBackgroundTaskStatus(message) !== undefined).map((message) => message.toolId),
+    items.filter((item) => readBackgroundTaskStatus(item) !== undefined).map((item) => item.toolId),
   );
   const fromMap = ownBackgroundTasks(tasks ?? []).filter((task) => !settledToolIds.has(task.toolUseId));
 

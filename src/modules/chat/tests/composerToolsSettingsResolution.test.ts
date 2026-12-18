@@ -56,7 +56,7 @@ const submit = async (provider: LLMProvider) => {
         sent.push(message as SentMessage);
       },
       scrollToBottom: () => undefined,
-      addMessage: () => undefined,
+      addLocalItem: () => undefined,
       setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
     }),

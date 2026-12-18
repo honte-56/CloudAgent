@@ -2,7 +2,7 @@ import { retainAttachmentUploads } from '@/modules/assets/index.js';
 
 import type { WebSocket } from 'ws';
 
-import { sessionsDb } from '@/modules/database/index.js';
+import { sessionTimelineDb, sessionsDb } from '@/modules/database/index.js';
 import {
   providerModelsService,
   scheduleAntigravityTurnCheckpoint,
@@ -33,18 +33,15 @@ import {
   readWorkspaceGitBranchSync,
 } from '@/shared/utils.js';
 
-function extractAssistantPreviewFromEvents(events: Array<{ kind?: string; text?: unknown }>): string {
+function extractAssistantPreviewFromTimeline(items: Array<{ kind?: string; content?: string }>): string {
   const chunks: string[] = [];
   let totalLength = 0;
-  for (const event of events) {
-    if (event.kind !== 'text' && event.kind !== 'delta') {
+  for (const item of items) {
+    if (item.kind !== 'assistant' || typeof item.content !== 'string' || !item.content) {
       continue;
     }
-    if (typeof event.text !== 'string' || !event.text) {
-      continue;
-    }
-    chunks.push(event.text);
-    totalLength += event.text.length;
+    chunks.push(item.content);
+    totalLength += item.content.length;
     if (totalLength >= 600) {
       break;
     }
@@ -55,6 +52,46 @@ function extractAssistantPreviewFromEvents(events: Array<{ kind?: string; text?:
 // One cancellation per run, shared by repeated Stop requests and dispatch
 // cleanup. Weak keys keep a cancelled run's outcome from affecting later runs.
 const pendingRunAborts = new WeakMap<NonNullable<ReturnType<typeof chatRunRegistry.getRun>>, Promise<boolean>>();
+
+function scheduleTimelineReconcile(
+  sessionId: string,
+  provider: LLMProvider,
+  options: { allowWhileRunning?: boolean } = {},
+): void {
+  void sessionsService.reconcileTimelineFromDisk(sessionId, options)
+    .then(({ replaced, snapshot, tokenUsage }) => {
+      if (tokenUsage !== undefined) {
+        chatRunRegistry.broadcastToSession(sessionId, {
+          kind: 'status',
+          sessionId,
+          provider,
+          text: 'token_budget',
+          tokenBudget: tokenUsage,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (replaced && (options.allowWhileRunning || !chatRunRegistry.isProcessing(sessionId))) {
+        chatRunRegistry.broadcastToSession(sessionId, {
+          kind: 'timeline_reset',
+          sessionId,
+          seq: snapshot.seq,
+          revision: snapshot.revision,
+          snapshot,
+        });
+      }
+    })
+    .catch(() => undefined);
+}
+
+let lifecycleHooksRegistered = false;
+function ensureLifecycleHooks(): void {
+  if (lifecycleHooksRegistered) return;
+  lifecycleHooksRegistered = true;
+  chatRunRegistry.setLifecycleHooks({
+    onLiveInputTurnComplete: (sessionId, provider) => scheduleTimelineReconcile(sessionId, provider),
+    onHistoryChanged: (sessionId, provider) => scheduleTimelineReconcile(sessionId, provider, { allowWhileRunning: true }),
+  });
+}
 
 /** Coordinates cancellation with a dispatch that may settle before ownership releases. */
 function abortRegisteredRun(
@@ -105,7 +142,7 @@ export type ProviderRuntimeGateway = {
   /** Whether a provider runtime still holds background work for the session after its turn ended. */
   hasBackgroundWork(sessionId: string): boolean;
   /** Reuses an owned input stream; absence means this provider cannot append. */
-  steer?(sessionId: string, content: string, attachments?: unknown[], queuedUserId?: number, requestingUserId?: number): Promise<void>;
+  steer?(sessionId: string, content: string, attachments?: unknown[], queuedUserId?: number, requestingUserId?: number, clientMessageId?: string): Promise<void>;
   canSteer?(sessionId: string): boolean;
   prepareInput?(sessionId: string): Promise<'live' | 'resume'>;
   resolveToolApproval(requestId: string, payload: ProviderPermissionDecision): void;
@@ -199,7 +236,17 @@ async function handleChatSend(
       const mode = await dependencies.runtime.prepareInput?.(resolved.sessionId) ?? 'live';
       if (mode === 'live') {
         if (!dependencies.runtime.steer) throw new Error('This provider does not support live input.');
-        await dependencies.runtime.steer(resolved.sessionId, typeof data.content === 'string' ? data.content : '', data.options?.attachments ?? [], undefined, Number(userId));
+        const clientMessageId = typeof data.clientMessageId === 'string' && data.clientMessageId.trim()
+          ? data.clientMessageId.trim()
+          : undefined;
+        await dependencies.runtime.steer(
+          resolved.sessionId,
+          typeof data.content === 'string' ? data.content : '',
+          data.options?.attachments ?? [],
+          undefined,
+          Number(userId),
+          clientMessageId,
+        );
         acknowledgeChatSend(data);
         return;
       }
@@ -270,6 +317,7 @@ async function dispatchRun(
   beforeRun?: (run: NonNullable<ReturnType<typeof chatRunRegistry.startRun>>) => void | Promise<void>,
   onAccepted?: () => void,
 ): Promise<{ started: boolean; error: string | null }> {
+  ensureLifecycleHooks();
   const provider = session.provider as LLMProvider;
 
   let reservation: ProviderRunReservation | undefined;
@@ -356,6 +404,14 @@ async function dispatchRun(
     await retainAttachmentUploads(uniqueAttachments, Number(userId));
     acknowledgeChatSend(data);
     onAccepted?.();
+    if (command.trim() || uniqueAttachments.length > 0) {
+      chatRunRegistry.recordUserTurn(sessionId, {
+        id: typeof data.clientMessageId === 'string' ? data.clientMessageId : undefined,
+        content: command,
+        images: runtimeOptions.images as unknown[],
+        files: runtimeOptions.files as unknown[],
+      });
+    }
     if (reservation) await reservation.run(command, runtimeOptions, run.writer);
     else await dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
   } catch (error) {
@@ -391,21 +447,22 @@ async function dispatchRun(
       }
 
       if (turnUserMessage.trim()) {
-        const turnEvents = chatRunRegistry.replayEvents(sessionId, run.turnStartSeq) as Array<{
-          kind?: string;
-          text?: unknown;
-        }>;
+        const turnItems = sessionTimelineDb.listItemsSinceSeq(sessionId, run.turnStartSeq, 256).items;
         scheduleFallbackTitleGeneration({
           sessionId,
           provider,
           userMessage: turnUserMessage,
-          assistantPreview: extractAssistantPreviewFromEvents(turnEvents),
+          assistantPreview: extractAssistantPreviewFromTimeline(turnItems),
         });
       }
 
       if (provider === 'antigravity') {
         scheduleAntigravityTurnCheckpoint(sessionId);
       }
+
+      // Safely enrich anchors, disk-only metadata, and token usage once the
+      // provider has finished flushing its transcript. Never blocks turn teardown.
+      scheduleTimelineReconcile(sessionId, provider);
     }
   }
 
@@ -636,55 +693,68 @@ function handleChatSubscribe(
     const lastSeq = typeof lastSeqRaw === 'number' && Number.isFinite(lastSeqRaw)
       ? Math.max(0, Math.floor(lastSeqRaw))
       : 0;
+    const revisionRaw = (target as AnyRecord).revision;
+    const clientRevision = typeof revisionRaw === 'number' && Number.isFinite(revisionRaw)
+      ? Math.floor(revisionRaw)
+      : null;
 
-    const run = chatRunRegistry.getRun(sessionId);
-    // Flush before attaching the new socket: otherwise it can receive a suffix
-    // delta first and then reject the complete replay snapshot with the same seq.
-    run?.writer.flush();
+    // Flush active streaming deltas to SQLite before computing replay cursor.
+    chatRunRegistry.flushSessionStreams(sessionId);
     const isProcessing = chatRunRegistry.isProcessing(sessionId);
+    const attachRun = isProcessing || dependencies.runtime.hasBackgroundWork(sessionId);
+    chatRunRegistry.subscribeConnection(sessionId, ws, attachRun);
 
-    // Future live events for this run should land on the socket that asked —
-    // this is what makes mid-stream page refreshes work for all providers.
-    // A session whose turn ended but whose background work is still going
-    // keeps producing events through the same writer (task progress, the
-    // turn the CLI pushes when a task reports), so a tab opened during that
-    // work attaches too; the registry keeps the run while the work lasts.
-    if (isProcessing || dependencies.runtime.hasBackgroundWork(sessionId)) {
-      chatRunRegistry.attachConnection(sessionId, ws);
-    }
-
-    // Pending approvals are tracked under the app session id inside the
-    // Claude runtime, so they can be looked up directly.
     const pendingPermissions = dependencies.runtime.getPendingApprovalsForSession(sessionId);
+    const state = sessionTimelineDb.getState(sessionId);
+    const cursor = state ? { seq: state.seq, revision: state.revision } : { seq: 0, revision: 1 };
+    const tokenUsageField = state?.tokenUsage !== undefined ? { tokenUsage: state.tokenUsage } : {};
+
+    const canReplayIncremental = clientRevision !== null
+      && clientRevision === cursor.revision
+      && lastSeq <= cursor.seq;
+
+    if (canReplayIncremental) {
+      const replay = lastSeq < cursor.seq
+        ? sessionTimelineDb.listItemsSinceSeq(sessionId, lastSeq, 128)
+        : { items: [], overflow: false, seq: cursor.seq, revision: cursor.revision };
+      sendJson(ws, {
+        kind: 'chat_subscribed',
+        sessionId,
+        isProcessing,
+        seq: cursor.seq,
+        lastSeq: cursor.seq,
+        revision: cursor.revision,
+        resyncRequired: replay.overflow,
+        pendingPermissions,
+        ...tokenUsageField,
+        timestamp: new Date().toISOString(),
+      });
+      if (!replay.overflow) {
+        for (const item of replay.items) {
+          sendJson(ws, {
+            kind: 'timeline_upsert',
+            sessionId,
+            seq: cursor.seq,
+            revision: cursor.revision,
+            item,
+          });
+        }
+      }
+      continue;
+    }
 
     sendJson(ws, {
       kind: 'chat_subscribed',
       sessionId,
       isProcessing,
-      lastSeq: chatRunRegistry.getCursor(sessionId),
-      resetCursor: lastSeq > chatRunRegistry.getCursor(sessionId),
-      historyRequired: true,
+      seq: cursor.seq,
+      lastSeq: cursor.seq,
+      revision: cursor.revision,
+      resyncRequired: true,
       pendingPermissions,
+      ...tokenUsageField,
       timestamp: new Date().toISOString(),
     });
-
-    // The ack owns current runtime/permission state. Historical control events
-    // must not idle a newer turn or reopen an already answered approval.
-    //
-    // A client that knows where it left off (a reconnect) replays from there.
-    // One that does not — a fresh page, or a cursor from a journal that has
-    // since been reset — gets the turn in progress and nothing older: the
-    // persisted transcript it loads over REST already holds the rest.
-    const cursor = chatRunRegistry.getCursor(sessionId);
-    const replayAfter = lastSeq > 0 && lastSeq <= cursor ? lastSeq : chatRunRegistry.getReplayStartSeq(sessionId);
-    for (const event of chatRunRegistry.replayEvents(sessionId, replayAfter)) {
-      // Older builds incorrectly journaled Codex lifecycle signals as tools.
-      if (event.provider === 'codex' && (['subAgentActivity', 'SubAgentActivity'].includes(event.toolName || '')
-        || event.toolName === 'TodoWrite' && (event.toolId || event.id).endsWith('-plan'))) continue;
-      if (['complete', 'status', 'permission_request', 'permission_resolved', 'permission_cancelled', 'session_created'].includes(event.kind)) continue;
-      sendJson(ws, { ...event, isReplay: true });
-    }
-    sendJson(ws, { kind: 'chat_replay_complete', sessionId, cursor, isProcessing });
   }
 }
 
@@ -706,21 +776,6 @@ function handlePermissionResponse(data: AnyRecord, dependencies: ChatWebSocketDe
   });
 }
 
-/**
- * Handles authenticated chat websocket messages used by the main chat panel.
- *
- * Inbound protocol (client to server):
- * - `chat.send`                { sessionId, content, options? }
- * - `chat.abort`               { sessionId }
- * - `chat.stop-task`           { sessionId, taskId }
- * - `chat.subscribe`           { sessions: [{ sessionId, lastSeq? }] }
- * - `chat.permission-response` { requestId, allow, updatedInput?, message?, rememberEntry? }
- *
- * Outbound protocol (server to client): every frame is `kind`-based — either
- * a provider `NormalizedMessage` (with `seq`) or a gateway event
- * (`chat_subscribed`, `session_upserted`, `loading_progress`,
- * `protocol_error`).
- */
 /**
  * Runs a turn for a session with no client attached.
  *
@@ -823,6 +878,7 @@ export function handleChatConnection(
   request: AuthenticatedWebSocketRequest,
   dependencies: ChatWebSocketDependencies
 ): void {
+  ensureLifecycleHooks();
   console.log('[INFO] Chat WebSocket connected');
   connectedClients.add(ws);
 
@@ -876,5 +932,6 @@ export function handleChatConnection(
   ws.on('close', () => {
     console.log('[INFO] Chat client disconnected');
     connectedClients.delete(ws);
+    chatRunRegistry.unsubscribeConnection(ws);
   });
 }

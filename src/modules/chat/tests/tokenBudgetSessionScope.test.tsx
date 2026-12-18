@@ -5,7 +5,7 @@ import { test } from 'vitest';
 
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
 import type { ServerEvent, ProjectSession } from '@/shared/types';
-import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
+import type { TimelineStore } from '@/modules/chat/hooks/useTimelineStore';
 
 /**
  * Several sessions can stream at once, and the server stamps every
@@ -25,18 +25,15 @@ const renderHandlers = () => {
       listener = fn;
       return () => { listener = null; };
     },
-    provider: 'claude',
     selectedSession: { id: 'viewed-session' } as ProjectSession,
     currentSessionId: 'viewed-session',
     setTokenBudget: (budget) => budgets.push(budget),
     pendingPermissionRequests: [],
     setPendingPermissionRequests: () => {},
-
-
-    lastSeqRef: { current: new Map() },
     statusCheckSentAtRef: { current: new Map() },
-    requestLatestMessages: async () => {},
-    sessionStore: {} as SessionStore,
+    timelineStore: {
+      updateTokenUsage: () => {},
+    } as unknown as TimelineStore,
   }));
 
   const dispatch = (event: ServerEvent) => listener?.(event);

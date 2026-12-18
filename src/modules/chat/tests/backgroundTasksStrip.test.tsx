@@ -4,15 +4,15 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 import '@/modules/i18n';
 import { BackgroundTasksStrip } from '@/modules/chat/transcript/BackgroundTasksStrip';
-import { visibleCountToReveal } from '@/modules/chat/hooks/useChatSessionState';
-import { SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
-import type { ChatMessage } from '@/shared/types';
+import type { TimelineItem } from '@/shared/types';
 
-const toolRow = (overrides: Partial<ChatMessage>): ChatMessage => ({
-  type: 'assistant',
+let nextPos = 1;
+const toolRow = (overrides: Partial<TimelineItem>): TimelineItem => ({
+  id: overrides.toolId ? `tool:${overrides.toolId}` : `tool:${nextPos}`,
+  position: nextPos++,
+  kind: 'tool',
   content: '',
   timestamp: '2026-08-21T10:32:10.000Z',
-  isToolUse: true,
   ...overrides,
 });
 
@@ -24,7 +24,7 @@ describe('the background tasks strip', () => {
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[
+        items={[
           toolRow({ toolName: 'Read', toolId: 'toolu_read', toolInput: '{}' }),
           toolRow({
             toolName: 'Workflow',
@@ -34,7 +34,6 @@ describe('the background tasks strip', () => {
           toolRow({
             toolName: 'Agent',
             toolId: 'toolu_agent_1',
-            isSubagentContainer: true,
             taskStatus: { status: 'running', description: 'Survey the repo', usage: { totalTokens: 1, toolUses: 12, durationMs: 1 } },
           }),
           // Finished: the live notification has landed.
@@ -63,7 +62,7 @@ describe('the background tasks strip', () => {
         onLoadAll={() => {}}
         sessionId="session-1"
         sendMessage={() => {}}
-        messages={[
+        items={[
           toolRow({
             toolName: 'Workflow',
             toolId: 'toolu_workflow_1',
@@ -93,7 +92,7 @@ describe('the background tasks strip', () => {
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[
+        items={[
           toolRow({ toolName: 'Read', toolId: 'toolu_read', toolInput: '{}' }),
           toolRow({
             toolName: 'Workflow',
@@ -116,7 +115,7 @@ describe('the background tasks strip', () => {
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[
+        items={[
           toolRow({
             toolName: 'Workflow',
             toolId: 'toolu_workflow_1',
@@ -149,7 +148,7 @@ describe('the background tasks strip', () => {
       taskStatus: { status: 'running', workflowName: 'frontend-architecture-audit' },
     });
 
-    render(<BackgroundTasksStrip sessionId="session-1" sendMessage={() => {}} onReveal={onReveal} onLoadAll={() => {}} messages={[row]} />);
+    render(<BackgroundTasksStrip sessionId="session-1" sendMessage={() => {}} onReveal={onReveal} onLoadAll={() => {}} items={[row]} />);
 
     fireEvent.click(screen.getByRole('button'));
     expect(onReveal).toHaveBeenCalledWith(row);
@@ -165,7 +164,7 @@ describe('the background tasks strip', () => {
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[toolRow({
+        items={[toolRow({
           toolName: 'Workflow',
           toolId: 'toolu_workflow_1',
           toolInput: JSON.stringify({ description: 'Audit the frontend', script: '' }),
@@ -194,7 +193,7 @@ describe('the background tasks strip', () => {
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[
+        items={[
           toolRow({
             toolName: 'Workflow',
             toolId: 'toolu_workflow_1',
@@ -204,7 +203,6 @@ describe('the background tasks strip', () => {
           toolRow({
             toolName: 'Agent',
             toolId: 'toolu_agent_1',
-            isSubagentContainer: true,
             taskStatus: { status: 'running', description: 'Survey the repo', summary: 'Survey the repo' },
           }),
         ]}
@@ -226,7 +224,7 @@ describe('the background tasks strip', () => {
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[
+        items={[
           toolRow({
             toolName: 'Workflow',
             toolId: 'toolu_workflow_1',
@@ -248,7 +246,7 @@ describe('the background tasks strip', () => {
         sendMessage={sendMessage}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[
+        items={[
           // Named by the live start event.
           toolRow({
             toolName: 'Workflow',
@@ -311,7 +309,7 @@ describe('the background tasks strip, for a task whose launch row is not loaded'
         sendMessage={sendMessage}
         onReveal={() => {}}
         onLoadAll={onLoadAll}
-        messages={[toolRow({ toolName: 'Read', toolId: 'toolu_read', toolInput: '{}' })]}
+        items={[toolRow({ toolName: 'Read', toolId: 'toolu_read', toolInput: '{}' })]}
         tasks={tasks}
       />,
     );
@@ -334,7 +332,7 @@ describe('the background tasks strip, for a task whose launch row is not loaded'
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[toolRow({
+        items={[toolRow({
           toolName: 'Workflow',
           toolId: 'toolu_workflow_1',
           taskStatus: { status: 'completed', taskId: 'wxkj4kcvd', workflowName: 'audit' },
@@ -359,7 +357,7 @@ describe('the background tasks strip, for tasks only the activity map has a word
         sendMessage={sendMessage}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[toolRow({
+        items={[toolRow({
           toolName: 'Bash',
           toolId: 'toolu_bash_1',
           toolInput: JSON.stringify({ command: 'npm test', run_in_background: true }),
@@ -382,7 +380,7 @@ describe('the background tasks strip, for tasks only the activity map has a word
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={onLoadAll}
-        messages={[toolRow({
+        items={[toolRow({
           toolName: 'Workflow',
           toolId: 'toolu_workflow_1',
           taskStatus: { status: 'completed', taskId: 'wxkj4kcvd', workflowName: 'audit' },
@@ -406,7 +404,7 @@ describe('the background tasks strip, for tasks only the activity map has a word
         sendMessage={() => {}}
         onReveal={() => {}}
         onLoadAll={() => {}}
-        messages={[toolRow({
+        items={[toolRow({
           toolName: 'Workflow',
           toolId: 'toolu_workflow_1',
           taskStatus: { status: 'running', workflowName: 'audit', agents: [{ index: 0, label: 'only', agentId: 'a1', state: 'running' }] },
@@ -415,17 +413,5 @@ describe('the background tasks strip, for tasks only the activity map has a word
     );
 
     expect(screen.getByRole('button').textContent).toBe('Workflowaudit· 0/1 agent · only');
-  });
-});
-
-describe('visibleCountToReveal', () => {
-  it('keeps the window when the row is already inside it', () => {
-    // 942 rows, window of 100: row 900 has 42 rows after it, itself included.
-    expect(visibleCountToReveal(942, 900, 100)).toBe(100);
-  });
-
-  it('widens the window to the row plus a page of context when it is not', () => {
-    // Row 106 of 942 needs 836 rows shown; a page more gives it some context above.
-    expect(visibleCountToReveal(942, 106, 100)).toBe(836 + SESSION_MESSAGES_PAGE_SIZE);
   });
 });

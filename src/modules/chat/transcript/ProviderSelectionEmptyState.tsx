@@ -87,7 +87,7 @@ function getProviderDisplayName(p: LLMProvider) {
 }
 
 /**
- * Rendered by chat's ChatMessagesPane when a session has no messages yet, so
+ * Rendered by chat's MessagesTimeline when a session has no items yet, so
  * the user can pick a provider, model and permission mode before their first turn.
  */
 export default function ProviderSelectionEmptyState({

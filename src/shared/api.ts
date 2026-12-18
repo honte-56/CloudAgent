@@ -9,7 +9,7 @@ import type {
   CreateGuestSandboxPayload,
   GlobalInstructionsProvider,
   ProjectSecretEntry,
-  SessionMessagesRequestOptions,
+  SessionTimelineRequestOptions,
   UpdateGuestSandboxPayload,
 } from '@/shared/types';
 
@@ -241,19 +241,18 @@ async function queueRequest(
 // Exported for the consumers that cannot go through `authenticatedFetch`:
 // `EventSource` and `XMLHttpRequest` need a bare URL.
 
-/**
- * Persisted messages for one session. Omitting `limit` requests the whole
- * transcript; passing one always pairs it with an explicit offset so automatic
- * refreshes can never accidentally become an unbounded transcript request.
- */
-export const sessionMessagesUrl = (
+/** Projected timeline snapshot for one session with optional cursor pagination, full load, or forced disk sync. */
+const sessionTimelineUrl = (
   sessionId: string,
-  { limit = null, offset = 0, before }: SessionMessagesRequestOptions = {},
+  { before, full, sync }: SessionTimelineRequestOptions = {},
 ): string => {
-  const base = `/api/providers/sessions/${encodeURIComponent(sessionId)}/messages`;
-  return limit === null || limit === undefined
-    ? base
-    : `${base}${query({ limit, ...(before ? { before } : { offset: offset ?? 0 }) })}`;
+  const base = `/api/providers/sessions/${encodeURIComponent(sessionId)}/timeline`;
+  const params = query({
+    ...(before !== null && before !== undefined ? { before } : {}),
+    ...(full ? { full: true } : {}),
+    ...(sync ? { sync: true } : {}),
+  });
+  return `${base}${params}`;
 };
 
 const fileContentPath = (projectId: string, filePath: string) =>
@@ -585,11 +584,11 @@ export const api = {
       projectPath: string;
       initialMessage?: unknown;
     }) => post('/api/providers/sessions', payload),
-    sessionMessages: (
+    sessionTimeline: (
       sessionId: string,
-      pagination: SessionMessagesRequestOptions = {},
+      params: SessionTimelineRequestOptions = {},
       options: ApiRequestOptions = {},
-    ) => get(sessionMessagesUrl(sessionId, pagination), options),
+    ) => get(sessionTimelineUrl(sessionId, params), options),
     sessionTokenUsage: (sessionId: string) =>
       get(`/api/providers/sessions/${encodeURIComponent(sessionId)}/token-usage`),
     sessionActiveModel: (provider: string, sessionId: string) =>

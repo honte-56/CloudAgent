@@ -1,81 +1,79 @@
-import { sessionsDb, chatEventsDb } from '@/modules/database/index.js';
+import { randomUUID } from 'node:crypto';
+
+import { sessionTimelineDb, sessionsDb } from '@/modules/database/index.js';
 import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
-import type {
-  LLMProvider,
-  NormalizedMessage,
-  RealtimeClientConnection,
-} from '@/shared/types.js';
+import { WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
+import {
+  appendSubagentChildMessage,
+  buildToolTimelineItem,
+  createLiveChecklistTracker,
+  formatToolResultContent,
+  isLegacyCodexControlSignal,
+  mergeLiveTaskStatus,
+  parseTaskNotificationBlock,
+  prepareTranscriptMessages,
+  resolveTimelineItemId,
+  stripProposedPlanEnvelope,
+  stripRuntimeInstructions,
+  truncateNestedOutput,
+  type LLMProvider,
+  type NormalizedMessage,
+  type TimelineDeltaEvent,
+  type TimelineItem,
+  type TimelineResetEvent,
+  type TimelineUpsertEvent,
+} from '@/shared/index.js';
+import type { CompactionInfo, RealtimeClientConnection } from '@/shared/types.js';
 
 type ChatRunStatus = 'running' | 'completed';
 
-/**
- * One live (or recently finished) provider run for a single app session.
- *
- * State notes — why each mutable field is essential:
- * - `providerSessionId`: the provider-native id captured mid-run. The abort
- *   handler needs it to address the provider runtime, and the DB mapping is
- *   written from it so history/resume work after the run.
- * - `status`: drives `chat_subscribed.isProcessing`, prevents double sends
- *   into the same session, and guards the synthetic-complete fallback in the
- *   chat handler (only emitted when a runtime died without completing).
- * - `lastSeq`: the durable session delivery cursor. Every live event gets a
- *   monotonically increasing `seq` and is journaled so a reconnecting client
- *   can replay exactly the events it missed via `chat.subscribe`.
- */
+type ActiveStreamState = {
+  itemId: string;
+  position: number;
+  timestamp: string;
+  content: string;
+  model?: string;
+  lastPersistedAt: number;
+  persistedLength: number;
+};
+
 type ChatRun = {
   appSessionId: string;
   provider: LLMProvider;
   providerSessionId: string | null;
   status: ChatRunStatus;
-  /** Agent API reads the terminal outcome without retaining the full event journal. */
   aborted: boolean;
   lastSeq: number;
-  /**
-   * Journal cursor when the run's current turn began: at start, and again
-   * each time live input re-opens a run that was held for background work.
-   * A client that subscribes with no cursor of its own replays from here, so
-   * it hears the turn in progress and nothing the persisted transcript
-   * already holds.
-   */
+  revision: number;
   turnStartSeq: number;
-  streams: Map<string, NormalizedMessage>;
+  streams: Map<string, ActiveStreamState>;
+  activeKeylessStreamId: string | null;
+  toolUseIdByTaskId: Map<string, string>;
+  /** Non-empty user prompt just recorded by `recordUserTurn`, cleared on echo or first non-user event. */
+  pendingUserEchoText: string | null;
+  checklist: ReturnType<typeof createLiveChecklistTracker>;
+  hasCompaction: boolean;
+  foldedCompactionSummaries: Set<string>;
+  /** True when the run was reactivated via `live_input` after its initial `dispatchRun` settled. */
+  reactivatedByLiveInput: boolean;
   writer: ChatSessionWriter;
   startedAt: number;
   completedAt: number | null;
 };
 
-/**
- * How long a completed run stays available for replay. Covers the window
- * between a run finishing and the client refreshing history over REST (for
- * example when the browser tab was asleep while the run completed).
- */
 const COMPLETED_RUN_RETENTION_MS = 5 * 60 * 1000;
+const STREAM_SQLITE_CHECKPOINT_MS = 250;
+const STREAM_SQLITE_CHECKPOINT_CHARS = 4096;
+const COMPACTION_NOTICE = /^Compacted\.?$/;
 
-/**
- * Active and recently-completed runs keyed by app session id.
- *
- * This map is the single in-memory source of truth for "is something running
- * for this session" — the chat websocket handler, abort path, and subscribe
- * path all consult it instead of asking each provider runtime individually.
- */
 const runs = new Map<string, ChatRun>();
+const sessionSubscribers = new Map<string, Set<RealtimeClientConnection>>();
 
-/**
- * Answers whether a completed run must stay registered a while longer. Set by
- * the composition root to the provider runtimes' background-work check: a
- * session whose turn ended but whose agents, workflows or commands are still
- * running keeps sending live events through this run's writer, and a tab that
- * subscribes meanwhile needs the run to attach to.
- */
 let retainCompletedRun: (appSessionId: string) => boolean = () => false;
+let onLiveInputTurnComplete: ((appSessionId: string, provider: LLMProvider) => void) | null = null;
+let onHistoryChangedSignal: ((appSessionId: string, provider: LLMProvider) => void) | null = null;
 
-/**
- * Schedules one run's eviction. The timer is bound to the run it was armed
- * for: a later run can take the session's slot while this one's retention —
- * re-armed for as long as the guard holds — is still pending, and firing on
- * the slot alone would evict that newer run early.
- */
 function evictRunLater(run: ChatRun): void {
   const timer = setTimeout(() => {
     if (runs.get(run.appSessionId) !== run || run.status !== 'completed') {
@@ -88,82 +86,734 @@ function evictRunLater(run: ChatRun): void {
     runs.delete(run.appSessionId);
   }, COMPLETED_RUN_RETENTION_MS);
 
-  // Never keep the process alive just to evict a buffered run.
   timer.unref?.();
 }
 
+function flushDirtyStreamsToDb(run: ChatRun, exceptItemId?: string): void {
+  for (const [itemId, stream] of run.streams) {
+    if (itemId === exceptItemId) continue;
+    if (stream.content.length === stream.persistedLength) continue;
+    const result = sessionTimelineDb.upsertItem(run.appSessionId, {
+      id: stream.itemId,
+      position: stream.position,
+      kind: 'assistant',
+      timestamp: stream.timestamp,
+      content: stream.content,
+      isStreaming: true,
+      ...(stream.model ? { model: stream.model } : {}),
+    });
+    stream.position = result.item.position;
+    stream.lastPersistedAt = Date.now();
+    stream.persistedLength = stream.content.length;
+    run.lastSeq = result.seq;
+    run.revision = result.revision;
+  }
+}
+
+function finalizeStreamItem(run: ChatRun, itemId: string): TimelineUpsertEvent | null {
+  const stream = run.streams.get(itemId);
+  if (!stream) return null;
+  run.streams.delete(itemId);
+  if (run.activeKeylessStreamId === itemId) {
+    run.activeKeylessStreamId = null;
+  }
+  const result = sessionTimelineDb.upsertItem(run.appSessionId, {
+    id: stream.itemId,
+    position: stream.position,
+    kind: 'assistant',
+    timestamp: stream.timestamp,
+    content: stream.content,
+    ...(stream.model ? { model: stream.model } : {}),
+  });
+  run.lastSeq = result.seq;
+  run.revision = result.revision;
+  return {
+    kind: 'timeline_upsert',
+    sessionId: run.appSessionId,
+    seq: result.seq,
+    revision: result.revision,
+    item: result.item,
+  };
+}
+
+function makeUpsertFrame(
+  sessionId: string,
+  result: { seq: number; revision: number; item: TimelineItem },
+): TimelineUpsertEvent {
+  return {
+    kind: 'timeline_upsert',
+    sessionId,
+    seq: result.seq,
+    revision: result.revision,
+    item: result.item,
+  };
+}
+
+function cleanAssistantText(provider: LLMProvider, raw: string): string {
+  return provider === 'codex' ? stripProposedPlanEnvelope(raw) : raw;
+}
+
+function removeStreamedCompactionEcho(run: ChatRun, message: NormalizedMessage): boolean {
+  const matchedKey = message.messageKey && run.streams.has(message.messageKey)
+    ? message.messageKey
+    : (!message.messageKey && run.activeKeylessStreamId && run.streams.has(run.activeKeylessStreamId)
+      ? run.activeKeylessStreamId
+      : null);
+  if (!matchedKey) return false;
+  run.streams.delete(matchedKey);
+  if (run.activeKeylessStreamId === matchedKey) {
+    run.activeKeylessStreamId = null;
+  }
+  const deleted = sessionTimelineDb.deleteItem(run.appSessionId, matchedKey);
+  run.lastSeq = deleted.seq;
+  run.revision = deleted.revision;
+  return deleted.deleted;
+}
+
+function makeResetFrame(appSessionId: string): TimelineResetEvent {
+  const snapshot = sessionTimelineDb.readSnapshot(appSessionId);
+  return {
+    kind: 'timeline_reset',
+    sessionId: appSessionId,
+    seq: snapshot.seq,
+    revision: snapshot.revision,
+    snapshot,
+  };
+}
+
+function projectCompaction(run: ChatRun, message: NormalizedMessage): TimelineUpsertEvent | TimelineResetEvent | null {
+  const content = message.content || '';
+  const trimmed = content.trim();
+
+  if (trimmed && run.foldedCompactionSummaries.has(trimmed)) {
+    return removeStreamedCompactionEcho(run, message) ? makeResetFrame(run.appSessionId) : null;
+  }
+  if (run.hasCompaction && message.kind === 'text' && message.role === 'assistant' && COMPACTION_NOTICE.test(trimmed)) {
+    return removeStreamedCompactionEcho(run, message) ? makeResetFrame(run.appSessionId) : null;
+  }
+
+  if (message.isCompactSummary) {
+    run.hasCompaction = true;
+    let removedDuplicateEcho = false;
+    if (trimmed) {
+      run.foldedCompactionSummaries.add(trimmed);
+      const removed = sessionTimelineDb.deleteRecentAssistantWithText(run.appSessionId, trimmed);
+      removedDuplicateEcho = removed.deleted;
+      run.lastSeq = removed.seq;
+      run.revision = removed.revision;
+    }
+    const last = sessionTimelineDb.getLastItem(run.appSessionId);
+    if (last?.kind === 'compact' && !last.compactSummary) {
+      const updated = sessionTimelineDb.updateItem(run.appSessionId, last.id, (existing) => ({
+        ...existing,
+        compactSummary: content,
+      }));
+      if (updated) {
+        run.lastSeq = updated.seq;
+        run.revision = updated.revision;
+        return removedDuplicateEcho ? makeResetFrame(run.appSessionId) : makeUpsertFrame(run.appSessionId, updated);
+      }
+    }
+    const inserted = sessionTimelineDb.upsertItem(run.appSessionId, {
+      id: resolveTimelineItemId(message),
+      kind: 'compact',
+      timestamp: message.timestamp,
+      content: '',
+      compact: { phase: 'done' },
+      compactSummary: content,
+    });
+    run.lastSeq = inserted.seq;
+    run.revision = inserted.revision;
+    return removedDuplicateEcho ? makeResetFrame(run.appSessionId) : makeUpsertFrame(run.appSessionId, inserted);
+  }
+
+  if (!message.compact) {
+    return null;
+  }
+
+  run.hasCompaction = true;
+  const last = sessionTimelineDb.getLastItem(run.appSessionId);
+  if (last?.kind === 'compact' && (last.compact?.phase === 'running' || !last.content)) {
+    const updated = sessionTimelineDb.updateItem(run.appSessionId, last.id, (existing) => ({
+      ...existing,
+      timestamp: message.timestamp,
+      content,
+      compact: message.compact as CompactionInfo,
+    }));
+    if (updated) {
+      run.lastSeq = updated.seq;
+      run.revision = updated.revision;
+      return makeUpsertFrame(run.appSessionId, updated);
+    }
+  }
+
+  const inserted = sessionTimelineDb.upsertItem(run.appSessionId, {
+    id: resolveTimelineItemId(message),
+    kind: 'compact',
+    timestamp: message.timestamp,
+    content,
+    compact: message.compact as CompactionInfo,
+  });
+  run.lastSeq = inserted.seq;
+  run.revision = inserted.revision;
+  return makeUpsertFrame(run.appSessionId, inserted);
+}
+
 /**
- * Decorates one outbound live event for a run and records it in the event log.
- *
- * Responsibilities:
- * 1. Remap `sessionId` (and `actualSessionId` on `complete`) to the stable
- *    app session id — provider-native ids never leave the backend.
- * 2. Assign the next `seq` so clients can detect/replay gaps.
- * 3. Buffer the event for `chat.subscribe` replay.
- * 4. Flip the run to `completed` when the terminal `complete` event passes by.
+ * Projects one normalized provider event into the unified SQLite timeline and
+ * produces the wire frame(s) to broadcast to subscribed clients.
  */
-function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): NormalizedMessage | null {
-  // Exactly-one-complete contract: when a run is aborted the chat handler
-  // emits the terminal `complete` immediately, but the killed runtime may
-  // still emit its own `complete` from its exit handler moments later.
-  // Whichever arrives first wins; the duplicate is dropped here.
+function projectAndRecordEvent(run: ChatRun, message: NormalizedMessage): unknown | unknown[] | null {
   if (message.kind === 'complete' && run.status === 'completed') {
     return null;
   }
 
-  // Claude can accept text while held for background work. Resume that same
-  // registered writer so subscribe/abort and its next completion remain valid.
-  if (message.kind === 'status' && message.status === 'live_input'
-    && runs.get(run.appSessionId) === run && run.status === 'completed') {
+  if (
+    message.kind === 'status'
+    && message.status === 'live_input'
+    && runs.get(run.appSessionId) === run
+    && run.status === 'completed'
+  ) {
     run.status = 'running';
     run.aborted = false;
     run.completedAt = null;
     run.turnStartSeq = run.lastSeq;
+    run.reactivatedByLiveInput = true;
   }
 
-  if (runs.get(run.appSessionId) !== run) return null;
-  if (message.kind === 'history_truncated') run.streams.clear();
-  const wireDelta = message.kind === 'stream_delta' && !message.streamSnapshot ? message.content : undefined;
-  const key = message.messageKey;
-  if (message.kind === 'stream_delta' && key) {
-    const previous = run.streams.get(key);
-    message = { ...message, timestamp: previous?.timestamp ?? message.timestamp,
-      content: message.streamSnapshot ? message.content : (previous?.content ?? '') + (message.content ?? ''),
-      streamSnapshot: true, firstSeq: previous?.firstSeq ?? run.lastSeq + 1 };
-
-  } else if (key && message.kind === 'text') {
-    const previous = run.streams.get(key);
-    if (previous) message = { ...message, timestamp: previous.timestamp, firstSeq: previous.firstSeq };
-
+  if (runs.get(run.appSessionId) !== run) {
+    return null;
   }
-  const outbound = chatEventsDb.append(run.appSessionId, message);
-  run.lastSeq = outbound.seq!;
-  if (key && message.kind === 'stream_delta') run.streams.set(key, message);
-  else if (key && message.kind === 'text') run.streams.delete(key);
 
+  // ── Terminal run completion ──────────────────────────────────────────
   if (message.kind === 'complete') {
-    // The provider may report its own id here; the frontend only ever knows
-    // the app id, so the "actual" id is by definition the app id as well.
-    outbound.actualSessionId = run.appSessionId;
+    const hadStreams = run.streams.size > 0;
+    flushDirtyStreamsToDb(run);
+    run.streams.clear();
+    run.activeKeylessStreamId = null;
+    run.pendingUserEchoText = null;
+    const finalized = hadStreams
+      ? sessionTimelineDb.finalizeStreamingItems(run.appSessionId)
+      : { seq: run.lastSeq, revision: run.revision, items: [] as TimelineItem[] };
+    run.lastSeq = finalized.seq;
+    run.revision = finalized.revision;
     run.status = 'completed';
     run.aborted = message.aborted === true;
     run.completedAt = Date.now();
+    const shouldNotifyLiveInputComplete = run.reactivatedByLiveInput && !run.aborted;
+    run.reactivatedByLiveInput = false;
     evictRunLater(run);
+
+    if (shouldNotifyLiveInputComplete) {
+      onLiveInputTurnComplete?.(run.appSessionId, run.provider);
+    }
+
+    const frames: unknown[] = finalized.items.map((item) => ({
+      kind: 'timeline_upsert',
+      sessionId: run.appSessionId,
+      seq: finalized.seq,
+      revision: finalized.revision,
+      item,
+    } satisfies TimelineUpsertEvent));
+    frames.push({
+      ...message,
+      sessionId: run.appSessionId,
+      actualSessionId: run.appSessionId,
+      seq: run.lastSeq,
+    });
+    return frames;
   }
 
+  // ── Non-timeline control frames ──────────────────────────────────────
+  if (message.kind === 'status') {
+    if (message.text === 'token_budget' && message.tokenBudget !== undefined) {
+      sessionTimelineDb.updateSyncMeta(run.appSessionId, { tokenUsage: message.tokenBudget });
+    }
+    if (message.historyChanged === true) {
+      onHistoryChangedSignal?.(run.appSessionId, run.provider);
+    }
+    return { ...message, sessionId: run.appSessionId };
+  }
 
-  return wireDelta !== undefined ? { ...outbound, content: wireDelta, streamSnapshot: false } : outbound;
+  if (
+    message.kind === 'permission_request'
+    || message.kind === 'permission_resolved'
+    || message.kind === 'permission_cancelled'
+  ) {
+    return { ...message, sessionId: run.appSessionId };
+  }
+
+  // ── Edit / rewind truncation ─────────────────────────────────────────
+  if (message.kind === 'history_truncated') {
+    run.streams.clear();
+    run.activeKeylessStreamId = null;
+    run.pendingUserEchoText = null;
+    const anchorId = typeof message.anchorId === 'string' ? message.anchorId : '';
+    if (anchorId) {
+      sessionTimelineDb.truncateAtEditAnchor(run.appSessionId, anchorId);
+    }
+    const snapshot = sessionTimelineDb.readSnapshot(run.appSessionId);
+    run.lastSeq = snapshot.seq;
+    run.revision = snapshot.revision;
+    const resetFrame: TimelineResetEvent = {
+      kind: 'timeline_reset',
+      sessionId: run.appSessionId,
+      seq: snapshot.seq,
+      revision: snapshot.revision,
+      snapshot,
+    };
+    return resetFrame;
+  }
+
+  // ── Stream end ───────────────────────────────────────────────────────
+  if (message.kind === 'stream_end') {
+    const key = message.messageKey || run.activeKeylessStreamId;
+    return key ? finalizeStreamItem(run, key) : null;
+  }
+
+  if (isLegacyCodexControlSignal(message)) {
+    return null;
+  }
+
+  // Clear pending user echo suppression once the assistant starts producing non-user output.
+  if (!(message.kind === 'text' && message.role === 'user')) {
+    run.pendingUserEchoText = null;
+  }
+
+  // ── Background task status folded onto launching tool item ───────────
+  if (message.kind === 'task_status') {
+    if (message.taskId && message.toolUseId) {
+      run.toolUseIdByTaskId.set(message.taskId, message.toolUseId);
+    }
+    const toolUseId = message.toolUseId ?? (message.taskId ? run.toolUseIdByTaskId.get(message.taskId) : undefined);
+    const updated = toolUseId
+      ? sessionTimelineDb.updateItem(run.appSessionId, `tool:${toolUseId}`, (existing) => ({
+          ...existing,
+          taskStatus: mergeLiveTaskStatus(existing.taskStatus, message),
+        }))
+      : null;
+    if (updated) {
+      run.lastSeq = updated.seq;
+      run.revision = updated.revision;
+    }
+    const frames: unknown[] = [];
+    if (updated) frames.push(makeUpsertFrame(run.appSessionId, updated));
+    if (message.event === 'notification' || message.event === 'updated') {
+      frames.push({ ...message, sessionId: run.appSessionId, seq: run.lastSeq });
+    }
+    return frames.length > 0 ? frames : null;
+  }
+
+  // ── Live subagent child event folded onto spawning tool item ─────────
+  const parentToolUseId = typeof message.parentToolUseId === 'string' && message.parentToolUseId
+    ? message.parentToolUseId
+    : undefined;
+  if (parentToolUseId) {
+    // Skip non-foldable child events before touching SQLite.
+    if (
+      message.kind !== 'tool_use'
+      && message.kind !== 'tool_result'
+      && message.kind !== 'text'
+      && message.kind !== 'thinking'
+    ) {
+      return null;
+    }
+    const updated = sessionTimelineDb.updateItem(run.appSessionId, `tool:${parentToolUseId}`, (existing) => {
+      const nextActivity = appendSubagentChildMessage(existing.subagentActivity, message);
+      if (!nextActivity) return null;
+      return { ...existing, subagentActivity: nextActivity };
+    });
+    if (!updated) return null;
+    run.lastSeq = updated.seq;
+    run.revision = updated.revision;
+    return makeUpsertFrame(run.appSessionId, updated);
+  }
+
+  // ── Streaming text delta ─────────────────────────────────────────────
+  if (message.kind === 'stream_delta') {
+    const rawContent = typeof message.content === 'string' ? message.content : '';
+    if (!rawContent) return null;
+
+    const itemId = message.messageKey
+      || run.activeKeylessStreamId
+      || (run.activeKeylessStreamId = `stream:${run.appSessionId}:${Date.now()}:${randomUUID().slice(0, 6)}`);
+    const existing = run.streams.get(itemId);
+
+    if (!existing) {
+      flushDirtyStreamsToDb(run, itemId);
+      const initialContent = cleanAssistantText(run.provider, rawContent);
+      const persisted = sessionTimelineDb.upsertItem(run.appSessionId, {
+        id: itemId,
+        kind: 'assistant',
+        timestamp: message.timestamp,
+        content: initialContent,
+        isStreaming: true,
+        ...(message.model ? { model: message.model } : {}),
+      });
+      run.lastSeq = persisted.seq;
+      run.revision = persisted.revision;
+      run.streams.set(itemId, {
+        itemId,
+        position: persisted.item.position,
+        timestamp: persisted.item.timestamp,
+        content: initialContent,
+        model: persisted.item.model,
+        lastPersistedAt: Date.now(),
+        persistedLength: initialContent.length,
+      });
+      return makeUpsertFrame(run.appSessionId, persisted);
+    }
+
+    let nextContent: string;
+    let delta: string | null = null;
+    if (message.streamSnapshot) {
+      nextContent = cleanAssistantText(run.provider, rawContent);
+      if (nextContent === existing.content) return null;
+      if (nextContent.startsWith(existing.content)) {
+        delta = nextContent.slice(existing.content.length);
+      }
+    } else {
+      nextContent = cleanAssistantText(run.provider, existing.content + rawContent);
+      if (nextContent === existing.content) return null;
+      if (nextContent.startsWith(existing.content)) {
+        delta = nextContent.slice(existing.content.length);
+      }
+    }
+
+    existing.content = nextContent;
+    if (message.model) existing.model = message.model;
+
+    const now = Date.now();
+    const shouldCheckpoint = delta === null
+      || now - existing.lastPersistedAt >= STREAM_SQLITE_CHECKPOINT_MS
+      || nextContent.length - existing.persistedLength >= STREAM_SQLITE_CHECKPOINT_CHARS;
+
+    if (shouldCheckpoint) {
+      const persisted = sessionTimelineDb.upsertItem(run.appSessionId, {
+        id: existing.itemId,
+        position: existing.position,
+        kind: 'assistant',
+        timestamp: existing.timestamp,
+        content: existing.content,
+        isStreaming: true,
+        ...(existing.model ? { model: existing.model } : {}),
+      });
+      existing.position = persisted.item.position;
+      existing.lastPersistedAt = now;
+      existing.persistedLength = existing.content.length;
+      run.lastSeq = persisted.seq;
+      run.revision = persisted.revision;
+
+      if (delta === null) {
+        return makeUpsertFrame(run.appSessionId, persisted);
+      }
+      const deltaFrame: TimelineDeltaEvent = {
+        kind: 'timeline_delta',
+        sessionId: run.appSessionId,
+        seq: persisted.seq,
+        revision: persisted.revision,
+        itemId: existing.itemId,
+        position: existing.position,
+        delta,
+        timestamp: existing.timestamp,
+        ...(existing.model ? { model: existing.model } : {}),
+      };
+      return deltaFrame;
+    }
+
+    const deltaFrame: TimelineDeltaEvent = {
+      kind: 'timeline_delta',
+      sessionId: run.appSessionId,
+      seq: run.lastSeq,
+      revision: run.revision,
+      itemId: existing.itemId,
+      position: existing.position,
+      delta: delta!,
+      timestamp: existing.timestamp,
+      ...(existing.model ? { model: existing.model } : {}),
+    };
+    return deltaFrame;
+  }
+
+  // Flush any other dirty streams before persisting a new discrete item.
+  flushDirtyStreamsToDb(run, message.kind === 'text' ? (message.messageKey || run.activeKeylessStreamId || undefined) : undefined);
+
+  // ── Compaction (and folded summary/ack dedupe) ───────────────────────
+  const trimmedAssistantText = message.kind === 'text' && message.role === 'assistant'
+    ? (message.content || '').trim()
+    : '';
+  if (
+    message.compact
+    || message.isCompactSummary
+    || (trimmedAssistantText && run.foldedCompactionSummaries.has(trimmedAssistantText))
+    || (run.hasCompaction && trimmedAssistantText && COMPACTION_NOTICE.test(trimmedAssistantText))
+  ) {
+    return projectCompaction(run, message);
+  }
+
+  // ── Tool use ─────────────────────────────────────────────────────────
+  if (message.kind === 'tool_use') {
+    // Codex transitions a streamed `<proposed_plan>` assistant item into an
+    // `ExitPlanMode` tool call sharing the same `messageKey`. Retire the
+    // streamed assistant row first so the plan is never rendered twice.
+    let resetNeeded = false;
+    if (message.messageKey && run.streams.has(message.messageKey)) {
+      run.streams.delete(message.messageKey);
+      const removed = sessionTimelineDb.deleteItem(run.appSessionId, message.messageKey);
+      run.lastSeq = removed.seq;
+      run.revision = removed.revision;
+      resetNeeded = removed.deleted;
+    }
+
+    const checklistStep = run.checklist.normalizeToolUse(message);
+    if (checklistStep.skip) return null;
+
+    const normalizedToolMsg = checklistStep.msg.toolName === 'AskUserQuestion' || checklistStep.msg.toolName === 'request_user_input'
+      ? (prepareTranscriptMessages([{ ...checklistStep.msg }])[0] ?? checklistStep.msg)
+      : checklistStep.msg;
+
+    const built = buildToolTimelineItem(normalizedToolMsg, 0);
+    // Preserve already-folded toolResult / subagentActivity / taskStatus when
+    // Codex or Antigravity emits repeated `tool_use` progress snapshots for the same toolId.
+    const persisted = sessionTimelineDb.upsertItem(run.appSessionId, built, (existing, incoming) => ({
+      ...incoming,
+      toolResult: incoming.toolResult ?? existing.toolResult ?? null,
+      subagent: incoming.subagent ?? existing.subagent,
+      subagentActivity: incoming.subagentActivity?.length ? incoming.subagentActivity : existing.subagentActivity,
+      workflow: incoming.workflow ?? existing.workflow,
+      taskStatus: incoming.taskStatus ?? existing.taskStatus,
+    }));
+    run.lastSeq = persisted.seq;
+    run.revision = persisted.revision;
+
+    if (resetNeeded) {
+      const snapshot = sessionTimelineDb.readSnapshot(run.appSessionId);
+      return {
+        kind: 'timeline_reset',
+        sessionId: run.appSessionId,
+        seq: snapshot.seq,
+        revision: snapshot.revision,
+        snapshot,
+      } satisfies TimelineResetEvent;
+    }
+    return makeUpsertFrame(run.appSessionId, persisted);
+  }
+
+  // ── Tool result folded onto owning tool item ─────────────────────────
+  if (message.kind === 'tool_result') {
+    if (message.toolId) {
+      const updated = sessionTimelineDb.updateItem(run.appSessionId, `tool:${message.toolId}`, (existing) => {
+        const nextResult = {
+          content: formatToolResultContent(message.content ?? ''),
+          isError: Boolean(message.isError),
+          ...(message.toolUseResult !== undefined
+            ? { toolUseResult: truncateNestedOutput(message.toolUseResult) }
+            : {}),
+        };
+        let nextToolInput = existing.toolInput;
+        let nextToolName = existing.toolName;
+        if (existing.toolName === 'AskUserQuestion' || existing.toolName === 'request_user_input') {
+          const [unified] = prepareTranscriptMessages([{
+            id: existing.id,
+            sessionId: run.appSessionId,
+            timestamp: existing.timestamp,
+            provider: run.provider,
+            kind: 'tool_use',
+            toolId: existing.toolId,
+            toolName: existing.toolName,
+            toolInput: existing.toolInput,
+            toolResult: nextResult,
+          }]);
+          if (unified) {
+            nextToolName = unified.toolName;
+            nextToolInput = unified.toolInput;
+          }
+        } else if (existing.toolName === 'TodoWrite' && message.toolUseResult !== undefined) {
+          nextToolInput = run.checklist.applyTaskResult(existing, message.toolUseResult);
+        }
+
+        // Preserve `in_progress` when Codex streams incremental command output deltas.
+        const keepInProgress = existing.toolStatus === 'in_progress'
+          && run.provider === 'codex'
+          && message.isFinal !== true
+          && !nextResult.isError;
+
+        return {
+          ...existing,
+          toolName: nextToolName,
+          toolInput: nextToolInput,
+          toolResult: nextResult,
+          toolStatus: keepInProgress ? 'in_progress' : (nextResult.isError ? 'failed' : 'completed'),
+        };
+      });
+      if (updated) {
+        run.lastSeq = updated.seq;
+        run.revision = updated.revision;
+        return makeUpsertFrame(run.appSessionId, updated);
+      }
+    }
+
+    // Orphan tool_result fallback (matches batch `foldNormalizedMessagesToTimelineItems`).
+    const formatted = formatToolResultContent(message.content ?? '');
+    if (formatted.trim()) {
+      const persisted = sessionTimelineDb.upsertItem(run.appSessionId, {
+        id: resolveTimelineItemId(message),
+        kind: 'assistant',
+        timestamp: message.timestamp,
+        content: formatted,
+      });
+      run.lastSeq = persisted.seq;
+      run.revision = persisted.revision;
+      return makeUpsertFrame(run.appSessionId, persisted);
+    }
+    return null;
+  }
+
+  // ── Thinking ─────────────────────────────────────────────────────────
+  if (message.kind === 'thinking') {
+    const text = message.content || '';
+    if (!text.trim()) return null;
+    const persisted = sessionTimelineDb.upsertItem(run.appSessionId, {
+      id: resolveTimelineItemId(message),
+      kind: 'thinking',
+      timestamp: message.timestamp,
+      content: text,
+      ...(message.forkAnchorId ? { forkAnchorId: message.forkAnchorId } : {}),
+    });
+    run.lastSeq = persisted.seq;
+    run.revision = persisted.revision;
+    return makeUpsertFrame(run.appSessionId, persisted);
+  }
+
+  // ── Error ────────────────────────────────────────────────────────────
+  if (message.kind === 'error') {
+    const persisted = sessionTimelineDb.upsertItem(run.appSessionId, {
+      id: resolveTimelineItemId(message),
+      kind: 'error',
+      timestamp: message.timestamp,
+      content: message.content || 'Error',
+    });
+    run.lastSeq = persisted.seq;
+    run.revision = persisted.revision;
+    return makeUpsertFrame(run.appSessionId, persisted);
+  }
+
+  // ── Task notification ────────────────────────────────────────────────
+  if (message.kind === 'task_notification') {
+    const persisted = sessionTimelineDb.upsertItem(run.appSessionId, {
+      id: resolveTimelineItemId(message),
+      kind: 'assistant',
+      timestamp: message.timestamp,
+      content: message.summary || message.content || 'Background task finished',
+      isTaskNotification: true,
+      taskNotificationStatus: message.status || 'completed',
+    });
+    run.lastSeq = persisted.seq;
+    run.revision = persisted.revision;
+    return makeUpsertFrame(run.appSessionId, persisted);
+  }
+
+  // ── User or Assistant text ───────────────────────────────────────────
+  if (message.kind === 'text') {
+    if (message.role === 'user') {
+      const cleaned = message.runtimeContextStripped
+        ? (message.content || '')
+        : stripRuntimeInstructions(message.content || '');
+      const parsedNotification = parseTaskNotificationBlock(cleaned);
+      if (parsedNotification) {
+        const baseId = resolveTimelineItemId(message);
+        const frames: TimelineUpsertEvent[] = [];
+        const notice = sessionTimelineDb.upsertItem(run.appSessionId, {
+          id: baseId,
+          kind: 'assistant',
+          timestamp: message.timestamp,
+          content: parsedNotification.summary,
+          isTaskNotification: true,
+          taskNotificationStatus: parsedNotification.status,
+        });
+        run.lastSeq = notice.seq;
+        run.revision = notice.revision;
+        frames.push(makeUpsertFrame(run.appSessionId, notice));
+        if (parsedNotification.result) {
+          const body = sessionTimelineDb.upsertItem(run.appSessionId, {
+            id: `${baseId}:result`,
+            kind: 'assistant',
+            timestamp: message.timestamp,
+            content: parsedNotification.result,
+          });
+          run.lastSeq = body.seq;
+          run.revision = body.revision;
+          frames.push(makeUpsertFrame(run.appSessionId, body));
+        }
+        return frames;
+      }
+
+      if (run.pendingUserEchoText !== null && cleaned.trim() === run.pendingUserEchoText) {
+        run.pendingUserEchoText = null;
+        return null;
+      }
+
+      const images = Array.isArray(message.images) && message.images.length > 0 ? message.images : undefined;
+      const files = Array.isArray(message.files) && message.files.length > 0 ? message.files : undefined;
+      if (!cleaned && !images && !files && !message.displayText) return null;
+
+      const persisted = sessionTimelineDb.upsertItem(run.appSessionId, {
+        id: resolveTimelineItemId(message),
+        kind: 'user',
+        timestamp: message.timestamp,
+        content: cleaned,
+        ...(images ? { images } : {}),
+        ...(files ? { files } : {}),
+        ...(message.transcriptAnchorId ? { editAnchorId: message.transcriptAnchorId } : {}),
+        ...(message.forkAnchorId ? { forkAnchorId: message.forkAnchorId } : {}),
+        ...(message.displayText ? { displayText: message.displayText } : {}),
+        ...(message.commandName ? { commandName: message.commandName } : {}),
+        ...(message.commandMessage ? { commandMessage: message.commandMessage } : {}),
+        ...(message.commandArgs ? { commandArgs: message.commandArgs } : {}),
+        ...(message.isLocalCommand ? { isLocalCommand: true } : {}),
+      });
+      run.lastSeq = persisted.seq;
+      run.revision = persisted.revision;
+      return makeUpsertFrame(run.appSessionId, persisted);
+    }
+
+    // Assistant text
+    const matchedStreamKey = message.messageKey && run.streams.has(message.messageKey)
+      ? message.messageKey
+      : (!message.messageKey && run.activeKeylessStreamId && run.streams.has(run.activeKeylessStreamId)
+        ? run.activeKeylessStreamId
+        : null);
+    const stream = matchedStreamKey ? run.streams.get(matchedStreamKey) : undefined;
+    if (matchedStreamKey) {
+      run.streams.delete(matchedStreamKey);
+      if (run.activeKeylessStreamId === matchedStreamKey) {
+        run.activeKeylessStreamId = null;
+      }
+    }
+
+    const content = cleanAssistantText(run.provider, message.content || '');
+    if (!content && !message.displayText) return null;
+
+    const persisted = sessionTimelineDb.upsertItem(run.appSessionId, {
+      id: stream?.itemId ?? resolveTimelineItemId(message),
+      ...(stream ? { position: stream.position } : {}),
+      kind: 'assistant',
+      timestamp: stream?.timestamp ?? message.timestamp,
+      content,
+      ...(message.model ?? stream?.model ? { model: message.model ?? stream?.model } : {}),
+      ...(message.forkAnchorId ? { forkAnchorId: message.forkAnchorId } : {}),
+      ...(message.displayText ? { displayText: message.displayText } : {}),
+      ...(message.isLocalCommandStdout ? { isLocalCommandStdout: true } : {}),
+      ...(message.memoryCitations?.length ? { memoryCitations: message.memoryCitations } : {}),
+    });
+    run.lastSeq = persisted.seq;
+    run.revision = persisted.revision;
+    return makeUpsertFrame(run.appSessionId, persisted);
+  }
+
+  return null;
 }
 
-/**
- * Records the provider-native session id for a run and persists the
- * app-id-to-provider-id mapping so history fetches and future resumes can
- * address the provider transcript.
- *
- * Called from the gateway writer when the runtime either calls
- * `setSessionId(...)` or emits its `session_created` event — whichever
- * happens first wins; later calls with the same id are no-ops.
- */
 function recordProviderSessionId(run: ChatRun, providerSessionId: string): void {
   if (!providerSessionId || run.providerSessionId === providerSessionId) {
     return;
@@ -192,33 +842,29 @@ function recordProviderSessionId(run: ChatRun, providerSessionId: string): void 
 }
 
 /**
- * Registry of live provider runs keyed by the stable app session id.
+ * Registry of live provider runs and session subscribers keyed by app session id.
  *
- * The registry is what makes the websocket protocol provider-independent:
- * every run gets a `ChatSessionWriter` that remaps provider-native session
- * ids to the app id, assigns `seq` numbers, and buffers events for replay —
- * regardless of which provider runtime produced them.
+ * Used by WebSocket (`chat-websocket.service.ts`), Providers (`sessions.service.ts`,
+ * `provider-runtime.service.ts`), and Agent routes (`agent.routes.ts`).
  */
 export const chatRunRegistry = {
-  /** Installs the check that keeps a completed run registered while its session still has background work. */
   setRetentionGuard(guard: (appSessionId: string) => boolean): void {
     retainCompletedRun = guard;
   },
 
-  /**
-   * Starts tracking a run and returns it, or `null` when a run is already in
-   * progress for the session (callers must reject the duplicate send).
-   */
+  /** Registers post-turn and history-changed hooks owned by the chat gateway. */
+  setLifecycleHooks(hooks: {
+    onLiveInputTurnComplete?: (appSessionId: string, provider: LLMProvider) => void;
+    onHistoryChanged?: (appSessionId: string, provider: LLMProvider) => void;
+  }): void {
+    onLiveInputTurnComplete = hooks.onLiveInputTurnComplete ?? null;
+    onHistoryChangedSignal = hooks.onHistoryChanged ?? null;
+  },
+
   startRun(input: {
     appSessionId: string;
     provider: LLMProvider;
     providerSessionId: string | null;
-    /**
-     * The socket that asked for this run, or `null` for one nobody is watching
-     * — a scheduled message fires with no browser attached. The writer's event
-     * buffer still records everything, so a client that subscribes later
-     * replays the run from its start.
-     */
     connection: RealtimeClientConnection | null;
     userId: string | number | null;
   }): ChatRun | null {
@@ -227,15 +873,24 @@ export const chatRunRegistry = {
       return null;
     }
 
+    const cursor = sessionTimelineDb.getCursor(input.appSessionId);
     const run: ChatRun = {
       appSessionId: input.appSessionId,
       provider: input.provider,
       providerSessionId: input.providerSessionId,
       status: 'running',
       aborted: false,
-      lastSeq: chatEventsDb.cursor(input.appSessionId),
-      turnStartSeq: chatEventsDb.cursor(input.appSessionId),
+      lastSeq: cursor.seq,
+      revision: cursor.revision,
+      turnStartSeq: cursor.seq,
       streams: new Map(),
+      activeKeylessStreamId: null,
+      toolUseIdByTaskId: new Map(),
+      pendingUserEchoText: null,
+      checklist: createLiveChecklistTracker(),
+      hasCompaction: false,
+      foldedCompactionSummaries: new Set(),
+      reactivatedByLiveInput: false,
       writer: null as unknown as ChatSessionWriter,
       startedAt: Date.now(),
       completedAt: null,
@@ -249,8 +904,19 @@ export const chatRunRegistry = {
       onProviderSessionId: (providerSessionId) => {
         recordProviderSessionId(run, providerSessionId);
       },
-      decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
+      projectOutboundEvent: (message) => projectAndRecordEvent(run, message),
     });
+
+    const subscribers = sessionSubscribers.get(input.appSessionId);
+    if (subscribers) {
+      for (const subscriber of subscribers) {
+        if (subscriber.readyState === WS_OPEN_STATE) {
+          run.writer.updateWebSocket(subscriber);
+        } else {
+          subscribers.delete(subscriber);
+        }
+      }
+    }
     if (existing) {
       for (const subscriber of existing.writer.listOpenConnections()) {
         run.writer.updateWebSocket(subscriber);
@@ -261,18 +927,75 @@ export const chatRunRegistry = {
     return run;
   },
 
-  /** Authoritative delivery cursor survives run completion, eviction and process restart. */
-  getCursor(appSessionId: string): number { return chatEventsDb.cursor(appSessionId); },
-
   /**
-   * Where a subscriber with no cursor of its own starts replaying: the start
-   * of the current turn while a run is registered, else the cursor itself
-   * (nothing). Everything older is in the persisted transcript the client
-   * loads over REST, and replaying it only ever produced rows the client had
-   * to guess a place for.
+   * Immediately persists a user prompt into `session_timeline_items` and
+   * broadcasts `timeline_upsert` to all subscribed clients under one canonical id.
    */
-  getReplayStartSeq(appSessionId: string): number {
-    return runs.get(appSessionId)?.turnStartSeq ?? chatEventsDb.cursor(appSessionId);
+  recordUserTurn(
+    appSessionId: string,
+    input: {
+      id?: string;
+      content: string;
+      images?: unknown[];
+      files?: unknown[];
+      timestamp?: string;
+    },
+  ): TimelineUpsertEvent {
+    const itemId = input.id && input.id.trim() ? input.id.trim() : `user:${randomUUID()}`;
+    const images = input.images && input.images.length > 0 ? input.images : undefined;
+    const files = input.files && input.files.length > 0 ? input.files : undefined;
+    const persisted = sessionTimelineDb.upsertItem(appSessionId, {
+      id: itemId,
+      kind: 'user',
+      timestamp: input.timestamp ?? new Date().toISOString(),
+      content: input.content,
+      ...(images ? { images } : {}),
+      ...(files ? { files } : {}),
+    });
+
+    const run = runs.get(appSessionId);
+    if (run) {
+      run.lastSeq = persisted.seq;
+      run.revision = persisted.revision;
+      const trimmed = input.content.trim();
+      run.pendingUserEchoText = trimmed.length > 0 ? trimmed : null;
+    }
+
+    const frame = makeUpsertFrame(appSessionId, persisted);
+    this.broadcastToSession(appSessionId, frame);
+    return frame;
+  },
+
+  /** Removes a previously recorded optimistic user turn when live steer fails. */
+  rollbackUserTurn(appSessionId: string, itemId: string): void {
+    const deleted = sessionTimelineDb.deleteItem(appSessionId, itemId);
+    if (!deleted.deleted) return;
+    const run = runs.get(appSessionId);
+    if (run) {
+      run.lastSeq = deleted.seq;
+      run.revision = deleted.revision;
+      run.pendingUserEchoText = null;
+    }
+    const snapshot = sessionTimelineDb.readSnapshot(appSessionId);
+    this.broadcastToSession(appSessionId, {
+      kind: 'timeline_reset',
+      sessionId: appSessionId,
+      seq: snapshot.seq,
+      revision: snapshot.revision,
+      snapshot,
+    } satisfies TimelineResetEvent);
+  },
+
+  /** Flushes any coalesced or uncheckpointed streaming text to SQLite before reads/replays. */
+  flushSessionStreams(appSessionId: string): void {
+    const run = runs.get(appSessionId);
+    if (!run) return;
+    run.writer.flush();
+    flushDirtyStreamsToDb(run);
+  },
+
+  getCursor(appSessionId: string): { seq: number; revision: number } {
+    return sessionTimelineDb.getCursor(appSessionId);
   },
 
   getRun(appSessionId: string): ChatRun | undefined {
@@ -299,74 +1022,82 @@ export const chatRunRegistry = {
       }));
   },
 
-  /**
-   * Adds a websocket connection to a run's live audience.
-   *
-   * This is the generic replacement for the Claude-only writer reconnect:
-   * after a page refresh the new socket subscribes and immediately starts
-   * receiving the still-running stream, for every provider.
-   *
-   * Subscribing does not take the stream away from sockets that were already
-   * watching — a session open in two places stays live in both, and the
-   * refreshed tab's abandoned socket is dropped when the next event finds it
-   * closed. Replay stays per-connection because each client sends its own
-   * `lastSeq` with `chat.subscribe`.
-   */
-  attachConnection(appSessionId: string, connection: RealtimeClientConnection): boolean {
-    const run = runs.get(appSessionId);
-    if (!run) {
-      return false;
+  subscribeConnection(
+    appSessionId: string,
+    connection: RealtimeClientConnection,
+    attachExistingRun = true,
+  ): void {
+    let set = sessionSubscribers.get(appSessionId);
+    if (!set) {
+      set = new Set();
+      sessionSubscribers.set(appSessionId, set);
     }
-
-    run.writer.updateWebSocket(connection);
-    return true;
+    set.add(connection);
+    if (attachExistingRun) {
+      runs.get(appSessionId)?.writer.updateWebSocket(connection);
+    }
   },
 
-  /**
-   * Returns buffered events with `seq` greater than `afterSeq` for replay.
-   *
-   * An empty array with `run.lastSeq > afterSeq` not covered by the buffer
-   * means the buffer was truncated; the client should refresh over REST.
-   */
-  replayEvents(appSessionId: string, afterSeq: number): NormalizedMessage[] {
-    runs.get(appSessionId)?.writer.flush();
-    return chatEventsDb.replay(appSessionId, afterSeq);
+  unsubscribeConnection(connection: RealtimeClientConnection): void {
+    for (const [sessionId, set] of sessionSubscribers) {
+      set.delete(connection);
+      if (set.size === 0) sessionSubscribers.delete(sessionId);
+    }
+    for (const run of runs.values()) {
+      run.writer.removeWebSocket(connection);
+    }
   },
 
-  /**
-   * Emits a synthetic terminal `complete` if (and only if) the run is still
-   * marked running. Used when a provider runtime throws or resolves without
-   * having produced its own terminal event, and by the abort path.
-   */
+  /** Backward-compatible alias for tests attaching a socket to an active run. */
+  attachConnection(appSessionId: string, connection: RealtimeClientConnection): boolean {
+    this.subscribeConnection(appSessionId, connection);
+    return runs.has(appSessionId);
+  },
+
+  /** Broadcasts one frame to every open socket watching `appSessionId`. */
+  broadcastToSession(appSessionId: string, frame: unknown): void {
+    const payload = JSON.stringify(frame);
+    const targets = new Set<RealtimeClientConnection>();
+    const subscribers = sessionSubscribers.get(appSessionId);
+    if (subscribers) {
+      for (const connection of subscribers) {
+        if (connection.readyState === WS_OPEN_STATE) targets.add(connection);
+        else subscribers.delete(connection);
+      }
+    }
+    const run = runs.get(appSessionId);
+    if (run) {
+      for (const connection of run.writer.listOpenConnections()) {
+        targets.add(connection);
+      }
+    }
+    for (const connection of targets) {
+      try {
+        connection.send(payload);
+      } catch {
+        subscribers?.delete(connection);
+        run?.writer.removeWebSocket(connection);
+      }
+    }
+  },
+
   completeRun(appSessionId: string, opts: { exitCode: number; aborted?: boolean }): void {
     const run = runs.get(appSessionId);
     if (!run || run.status !== 'running') {
       return;
     }
-
     run.writer.sendComplete(opts);
   },
 
-  /**
-   * Safety-net variant of `completeRun` scoped to one specific run: a no-op
-   * unless `run` is still the session's current, running run. A runtime
-   * promise can resolve after its own `complete` already streamed AND a new
-   * run has replaced it in the registry (a queued message sends within
-   * milliseconds of the previous turn ending) — the session-keyed
-   * `completeRun` would terminate that newer run.
-   */
   completeRunIfCurrent(run: ChatRun, opts: { exitCode: number; aborted?: boolean }): void {
     if (runs.get(run.appSessionId) !== run || run.status !== 'running') {
       return;
     }
-
     run.writer.sendComplete(opts);
   },
 
-  /**
-   * Test-only escape hatch: clears every tracked run.
-   */
   clearAll(): void {
     runs.clear();
+    sessionSubscribers.clear();
   },
 };

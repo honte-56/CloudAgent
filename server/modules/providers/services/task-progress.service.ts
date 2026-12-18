@@ -4,7 +4,7 @@ import path from 'node:path';
 import { sessionsDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
-import { AppError } from '@/shared/index.js';
+import { AppError, foldNormalizedMessagesToTimelineItems } from '@/shared/index.js';
 import type { AnyRecord, LLMProvider, TaskProgressSnapshot } from '@/shared/index.js';
 
 type Dependencies = {
@@ -149,7 +149,7 @@ export function createTaskProgressService(deps: Dependencies = defaults) {
         if (!child || child.provider !== 'codex' || child.session_id === parentSessionId) continue;
         const childHistory = await deps.history(child.session_id, { limit });
         snapshot.kind = 'conversation'; snapshot.provider = 'codex'; snapshot.childSessionId = child.session_id;
-        snapshot.messages = childHistory.messages; snapshot.totalMessages = childHistory.total;
+        snapshot.messages = foldNormalizedMessagesToTimelineItems(childHistory.messages); snapshot.totalMessages = childHistory.total;
         snapshot.notice = '正在查看后台 Codex 会话，不会启动新的执行实例。';
         return snapshot;
       }

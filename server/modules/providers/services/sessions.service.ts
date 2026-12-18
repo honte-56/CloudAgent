@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-import { projectsDb, sessionsDb, chatEventsDb } from '@/modules/database/index.js';
+import { projectsDb, sessionTimelineDb, sessionsDb } from '@/modules/database/index.js';
 import { broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { cleanupAntigravityCheckpointsForSession } from '@/modules/providers/list/antigravity/antigravity-checkpoints.service.js';
+import { resolveAntigravityTranscriptPath } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
-import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
 import { sessionExecutionService } from '@/modules/providers/services/session-execution.service.js';
+import { foldNormalizedMessagesToTimelineItems, type TimelineSnapshot } from '@/shared/index.js';
 import type {
   BackgroundTaskSummary,
   FetchHistoryOptions,
@@ -17,7 +18,51 @@ import type {
   NormalizedMessage,
   WorkflowAgentActivity,
 } from '@/shared/types.js';
-import { AppError, readWorkspaceGitBranchSync, sliceTailPage } from '@/shared/utils.js';
+import { AppError, readWorkspaceGitBranchSync } from '@/shared/utils.js';
+
+const FILE_BACKED_PROVIDERS = new Set<LLMProvider>(['claude', 'codex', 'antigravity']);
+const DB_PROVIDER_SYNC_TTL_MS = 5_000;
+const inFlightTimelineSyncs = new Map<string, Promise<{ replaced: boolean; tokenUsage?: unknown }>>();
+
+async function statSessionTranscriptFile(
+  provider: LLMProvider,
+  jsonlPath: string | null | undefined,
+  providerSessionId?: string | null,
+): Promise<{ path: string; mtimeMs: number; size: number } | null> {
+  if (!FILE_BACKED_PROVIDERS.has(provider)) {
+    return null;
+  }
+  let candidatePath = jsonlPath ?? null;
+  if (!candidatePath && provider === 'antigravity' && providerSessionId) {
+    try {
+      candidatePath = await resolveAntigravityTranscriptPath(providerSessionId);
+    } catch {
+      candidatePath = null;
+    }
+  }
+  if (!candidatePath) {
+    return null;
+  }
+  if (provider === 'antigravity' && path.basename(candidatePath) === 'transcript.jsonl') {
+    const fullSibling = path.join(path.dirname(candidatePath), 'transcript_full.jsonl');
+    try {
+      const fullStat = await fsp.stat(fullSibling);
+      if (fullStat.isFile()) {
+        return { path: fullSibling, mtimeMs: Math.trunc(fullStat.mtimeMs), size: fullStat.size };
+      }
+    } catch {
+      // Fall back to transcript.jsonl below.
+    }
+  }
+  try {
+    const stat = await fsp.stat(candidatePath);
+    return stat.isFile()
+      ? { path: candidatePath, mtimeMs: Math.trunc(stat.mtimeMs), size: stat.size }
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * One session the running-sessions poll reports as busy.
@@ -604,73 +649,151 @@ export const sessionsService = {
       };
     }
 
-    // Read before the transcript so any live event journaled from here on is
-    // either already in this page or newer than it; never silently between.
-    const realtimeCursor = chatEventsDb.cursor(sessionId);
     const provider = session.provider as LLMProvider;
     const providerSessions = providerRegistry.resolveProvider(provider).sessions;
-    const providerSessionId = session.provider_session_id;
-    const projectPath = session.project_path ?? '';
-    const requestedLimit = options.limit ?? null;
-    const requestedOffset = options.offset ?? 0;
-
-    // Claude and Codex history readers parse `jsonl_path` itself, so a page
-    // can be sliced from the stat-validated full-transcript cache instead of
-    // re-parsing the whole file per request. Cursor and OpenCode read their
-    // messages from elsewhere (store.db / shared SQLite), so that file's stat
-    // says nothing about their history — they stay on the direct path.
-    const transcriptPath = provider === 'claude' || provider === 'codex'
-      ? session.jsonl_path
-      : null;
-    let fullHistory = await sessionHistoryCache.getFullHistory({
-      sessionId,
-      transcriptPath,
-      loadFull: () => providerSessions.fetchHistory(sessionId, {
-        limit: null,
-        offset: 0,
-        projectPath,
-        providerSessionId,
-      }),
+    const result = await providerSessions.fetchHistory(sessionId, {
+      limit: options.limit ?? null,
+      offset: options.offset ?? 0,
+      projectPath: session.project_path ?? '',
+      providerSessionId: session.provider_session_id,
     });
-
-    if (options.before && !fullHistory) fullHistory = await providerSessions.fetchHistory(sessionId, { limit: null, offset: 0, projectPath, providerSessionId });
-    let pageOffset = requestedOffset;
-    if (options.before && fullHistory) {
-      const index = fullHistory.messages.findIndex(row => (row.messageKey || row.id) === options.before);
-      if (index < 0) throw new AppError('History changed; reload the latest messages.', { code: 'HISTORY_CURSOR_EXPIRED', statusCode: 409 });
-      pageOffset = fullHistory.messages.length - index;
-    }
-    let result: FetchHistoryResult;
-    if (fullHistory) {
-      // Providers slice with this same helper, so a cached page is identical
-      // to what a direct `(limit, offset)` read would have returned.
-      const { page, hasMore } = sliceTailPage(fullHistory.messages, requestedLimit, Math.max(0, pageOffset));
-      result = {
-        ...fullHistory,
-        messages: page,
-        hasMore,
-        offset: requestedOffset,
-        limit: requestedLimit,
-      };
-    } else {
-      result = await providerSessions.fetchHistory(sessionId, {
-        limit: requestedLimit,
-        offset: requestedOffset,
-        projectPath,
-        providerSessionId,
-      });
-    }
 
     return {
       ...result,
-      oldestCursor: result.messages[0]?.messageKey || result.messages[0]?.id,
-      realtimeCursor,
-      timelineRevision: chatEventsDb.revision(sessionId),
       messages: result.messages.map((message) => ({
         ...message,
         sessionId,
       })),
     };
+  },
+
+  /**
+   * Imports or reconciles a session's provider-native disk/DB transcript into
+   * the unified SQLite `session_timeline_items` projection. Guards against
+   * concurrent live writes and edit truncations using a `(seq, revision)` CAS.
+   */
+  async syncTimelineFromDisk(
+    sessionId: string,
+    options: { forceReplace?: boolean; allowWhileRunning?: boolean } = {},
+  ): Promise<{ replaced: boolean; tokenUsage?: unknown }> {
+    const existingSync = inFlightTimelineSyncs.get(sessionId);
+    if (existingSync && !options.forceReplace) {
+      return existingSync;
+    }
+
+    const syncPromise = (async () => {
+      if (!options.allowWhileRunning && chatRunRegistry.isProcessing(sessionId)) {
+        return { replaced: false };
+      }
+
+      const session = sessionsDb.getSessionById(sessionId);
+      if (!session?.provider_session_id) {
+        return { replaced: false };
+      }
+
+      const startCursor = sessionTimelineDb.getCursor(sessionId);
+      const provider = session.provider as LLMProvider;
+      const providerSessions = providerRegistry.resolveProvider(provider).sessions;
+      const fileStat = await statSessionTranscriptFile(provider, session.jsonl_path, session.provider_session_id);
+      const history = await providerSessions.fetchHistory(sessionId, {
+        limit: null,
+        offset: 0,
+        projectPath: session.project_path ?? '',
+        providerSessionId: session.provider_session_id,
+      });
+
+      if (!options.allowWhileRunning && chatRunRegistry.isProcessing(sessionId)) {
+        return { replaced: false, tokenUsage: history.tokenUsage };
+      }
+
+      const projectedItems = foldNormalizedMessagesToTimelineItems(history.messages);
+      const result = sessionTimelineDb.reconcileFromDisk(sessionId, projectedItems, {
+        sourcePath: fileStat?.path ?? session.jsonl_path ?? null,
+        sourceMtimeMs: fileStat?.mtimeMs ?? null,
+        sourceSize: fileStat?.size ?? null,
+        tokenUsage: history.tokenUsage,
+        expectedCursor: startCursor,
+        forceReplace: options.forceReplace,
+      });
+
+      return { replaced: result.replaced, tokenUsage: history.tokenUsage };
+    })();
+
+    inFlightTimelineSyncs.set(sessionId, syncPromise);
+    try {
+      return await syncPromise;
+    } finally {
+      if (inFlightTimelineSyncs.get(sessionId) === syncPromise) {
+        inFlightTimelineSyncs.delete(sessionId);
+      }
+    }
+  },
+
+  /**
+   * Returns a bounded turn-window snapshot (or the full timeline when `full`
+   * is true) from SQLite. Cold or externally modified sessions are imported
+   * from the provider's native transcript once and cached by `(mtime, size)`.
+   */
+  async fetchTimeline(
+    sessionId: string,
+    options: { before?: number | null; full?: boolean; forceSync?: boolean } = {},
+  ): Promise<TimelineSnapshot> {
+    const session = sessionsDb.getSessionById(sessionId);
+    if (!session) {
+      throw new AppError(`Session "${sessionId}" was not found.`, {
+        code: 'SESSION_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+
+    if (chatRunRegistry.isProcessing(sessionId)) {
+      chatRunRegistry.flushSessionStreams(sessionId);
+      return sessionTimelineDb.readSnapshot(sessionId, options);
+    }
+
+    if (session.provider_session_id) {
+      const provider = session.provider as LLMProvider;
+      const state = sessionTimelineDb.getState(sessionId);
+      const itemCount = sessionTimelineDb.countItems(sessionId);
+
+      let needsSync = Boolean(options.forceSync) || itemCount === 0 || !state;
+      if (!needsSync && state && FILE_BACKED_PROVIDERS.has(provider)) {
+        const fileStat = await statSessionTranscriptFile(provider, session.jsonl_path, session.provider_session_id);
+        if (
+          fileStat
+          && (
+            state.sourcePath !== fileStat.path
+            || state.sourceMtimeMs !== fileStat.mtimeMs
+            || state.sourceSize !== fileStat.size
+          )
+        ) {
+          needsSync = true;
+        }
+      } else if (!needsSync && state && !FILE_BACKED_PROVIDERS.has(provider)) {
+        if (Date.now() - state.updatedAt > DB_PROVIDER_SYNC_TTL_MS) {
+          needsSync = true;
+        }
+      }
+
+      if (needsSync) {
+        await this.syncTimelineFromDisk(sessionId, { forceReplace: Boolean(options.forceSync) });
+      }
+    }
+
+    return sessionTimelineDb.readSnapshot(sessionId, options);
+  },
+
+  /**
+   * Post-turn or history-changed reconciliation: enriches anchors, disk-only
+   * metadata, and token usage, returning whether the projected items changed.
+   */
+  async reconcileTimelineFromDisk(
+    sessionId: string,
+    options: { allowWhileRunning?: boolean } = {},
+  ): Promise<{ replaced: boolean; snapshot: TimelineSnapshot; tokenUsage?: unknown }> {
+    const { replaced, tokenUsage } = await this.syncTimelineFromDisk(sessionId, options);
+    const snapshot = sessionTimelineDb.readSnapshot(sessionId);
+    return { replaced, snapshot, tokenUsage };
   },
 
   /**
@@ -830,6 +953,7 @@ export const sessionsService = {
     if (session.provider === 'antigravity') {
       await cleanupAntigravityCheckpointsForSession(sessionId);
     }
+    sessionTimelineDb.clearSession(sessionId);
     sessionsDb.clearSupersededProviderSessions(sessionId);
     const deleted = sessionsDb.deleteSessionById(sessionId);
     if (!deleted) {

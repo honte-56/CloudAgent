@@ -21,7 +21,6 @@ type ProjectMainState = Pick<
   | 'setSidebarOpen'
   | 'isLoadingProjects'
   | 'openSettings'
-  | 'externalMessageUpdate'
   | 'newSessionTrigger'
   | 'registerOptimisticSession'
   | 'handleProjectSelect'
@@ -93,7 +92,6 @@ export function ProjectsStateProvider({
       setSidebarOpen: state.setSidebarOpen,
       isLoadingProjects: state.isLoadingProjects,
       openSettings: state.openSettings,
-      externalMessageUpdate: state.externalMessageUpdate,
       newSessionTrigger: state.newSessionTrigger,
       registerOptimisticSession: state.registerOptimisticSession,
       handleProjectSelect: state.handleProjectSelect,
@@ -102,7 +100,6 @@ export function ProjectsStateProvider({
     }),
     [
       state.activeTab,
-      state.externalMessageUpdate,
       state.handleProjectSelect,
       state.isLoadingProjects,
       state.newSessionTrigger,

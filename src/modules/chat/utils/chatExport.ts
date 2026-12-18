@@ -7,14 +7,14 @@
  * machine-readable views of the same messages.
  */
 
-import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types';
+import type { DiffLine, LLMProvider, Project, TimelineItem, TranscriptExportFormat } from '@/shared/types';
 import { buildTranscriptHtml } from '@/modules/chat/export/buildTranscriptHtml';
 import { buildTranscriptMarkdown } from '@/modules/chat/export/buildTranscriptMarkdown';
 
-export type TranscriptExportFormat = 'html' | 'markdown' | 'json';
+export type { TranscriptExportFormat };
 
 export type TranscriptExportInput = {
-  messages: ChatMessage[];
+  items: TimelineItem[];
   sessionTitle: string;
   provider: LLMProvider | string;
   selectedProject?: Project | null;
@@ -75,8 +75,8 @@ export async function buildTranscriptExport(
         title: input.sessionTitle,
         provider: input.provider,
         exportedAt: exportedAt.toISOString(),
-        messageCount: input.messages.length,
-        messages: input.messages,
+        itemCount: input.items.length,
+        items: input.items,
       },
       null,
       2,
@@ -85,7 +85,7 @@ export async function buildTranscriptExport(
 
   if (format === 'markdown') {
     return buildTranscriptMarkdown({
-      messages: input.messages,
+      items: input.items,
       sessionTitle: input.sessionTitle,
       provider: input.provider,
       exportedAt,
@@ -94,7 +94,7 @@ export async function buildTranscriptExport(
   }
 
   return buildTranscriptHtml({
-    messages: input.messages,
+    items: input.items,
     createDiff: input.createDiff,
     provider: input.provider,
     selectedProject: input.selectedProject,

@@ -2,14 +2,12 @@ import { memo, useMemo, useState } from 'react';
 import { Brain, ChevronRight, Layers } from 'lucide-react';
 
 import type {
-  ChatMessage,
-  ClaudePermissionSuggestion,
   DiffLine,
   DiffStats,
   LLMProvider,
-  PermissionGrantResult,
   Project,
-  ToolGroupItem,
+  TimelineItem,
+  TimelineToolGroupRow,
 } from '@/shared/types';
 import { formatToolDisplayName, getToolConfig } from '@/modules/chat/tools';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
@@ -17,31 +15,22 @@ import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRende
 import { DiffStatsBadge } from '@/modules/chat/tools/DiffStatsBadge';
 import { parseToolPayload, summarizeDiff } from '@/modules/chat/utils/messageTransforms';
 
-/** Maximum distinct tool labels spelled out in a mixed group's title before `+N`. */
 const MAX_MIXED_TOOL_LABELS = 3;
 
 type ToolGroupContainerProps = {
-  group: ToolGroupItem;
-  prevMessage: ChatMessage | null;
+  group: TimelineToolGroupRow;
+  prevItem: TimelineItem | null;
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
-  getMessageKey: (message: ChatMessage) => string;
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
-  onShowSettings?: () => void;
-  onGrantToolPermission?: (suggestion: ClaudePermissionSuggestion) => PermissionGrantResult | null | undefined;
   showRawParameters?: boolean;
   showThinking?: boolean;
   selectedProject?: Project | null;
   provider: LLMProvider | string;
 };
 
-/**
- * Totals the lines added and removed across every file-diff call in a collapsed
- * group (including mixed `Edit · Write` runs), so the header keeps showing the
- * net `+N -M` scale of a batch of edits without opening each file.
- */
 function useGroupDiffStats(
   fallbackToolName: string,
-  messages: ChatMessage[],
+  items: TimelineItem[],
   createDiff: (oldStr: string, newStr: string) => DiffLine[],
 ): DiffStats | null {
   return useMemo(() => {
@@ -49,19 +38,14 @@ function useGroupDiffStats(
     let removed = 0;
     let counted = 0;
 
-    for (const message of messages) {
-      if (!message.isToolUse) {
-        continue;
-      }
-      const config = getToolConfig(message.toolName || fallbackToolName).input;
-      if (config.contentType !== 'diff' || !config.getContentProps) {
-        continue;
-      }
-      const contentProps = config.getContentProps(parseToolPayload(message.toolInput) ?? {});
+    for (const item of items) {
+      if (item.kind !== 'tool') continue;
+      const config = getToolConfig(item.toolName || fallbackToolName).input;
+      if (config.contentType !== 'diff' || !config.getContentProps) continue;
+      const contentProps = config.getContentProps(parseToolPayload(item.toolInput) ?? {});
       if (typeof contentProps?.oldContent !== 'string' || typeof contentProps?.newContent !== 'string') {
         continue;
       }
-
       const stats = summarizeDiff(createDiff(contentProps.oldContent, contentProps.newContent));
       added += stats.added;
       removed += stats.removed;
@@ -69,21 +53,17 @@ function useGroupDiffStats(
     }
 
     return counted > 0 ? { added, removed } : null;
-  }, [createDiff, fallbackToolName, messages]);
+  }, [createDiff, fallbackToolName, items]);
 }
 
 function getToolGroupIcon(icon: string | undefined, toolLabel: string): string {
-  if (icon === 'terminal') {
-    return '$';
-  }
-
+  if (icon === 'terminal') return '$';
   return icon || toolLabel.slice(0, 1).toUpperCase();
 }
 
 function buildGroupLabel(toolNames: string[]): string {
   const uniqueLabels: string[] = [];
   const seen = new Set<string>();
-
   for (const name of toolNames) {
     const resolved = getToolConfig(name).input.label || formatToolDisplayName(name);
     if (!seen.has(resolved)) {
@@ -91,42 +71,32 @@ function buildGroupLabel(toolNames: string[]): string {
       uniqueLabels.push(resolved);
     }
   }
-
   if (uniqueLabels.length <= MAX_MIXED_TOOL_LABELS) {
     return uniqueLabels.join(' · ');
   }
-
-  const head = uniqueLabels.slice(0, MAX_MIXED_TOOL_LABELS).join(' · ');
-  return `${head} · +${uniqueLabels.length - MAX_MIXED_TOOL_LABELS}`;
+  return `${uniqueLabels.slice(0, MAX_MIXED_TOOL_LABELS).join(' · ')} · +${uniqueLabels.length - MAX_MIXED_TOOL_LABELS}`;
 }
 
 /**
- * Used by ChatMessagesPane and TranscriptExportDocument to collapse a run of
- * consecutive exploration/command tool calls (and any interleaved reasoning)
- * into a single expandable row in the transcript.
+ * Used by MessagesTimeline and TranscriptExportDocument to collapse a run of
+ * contiguous exploration or edit tool items into one expandable row.
  */
 function ToolGroupContainer({
   group,
-  prevMessage,
+  prevItem,
   createDiff,
-  getMessageKey,
   onFileOpen,
-  onShowSettings,
-  onGrantToolPermission,
   showRawParameters,
   showThinking,
   selectedProject,
   provider,
 }: ToolGroupContainerProps) {
   const isExporting = useIsExportingTranscript();
-  // Controls whether the user has opened this collapsed tool run; exports force
-  // children visible because static documents cannot be expanded interactively.
+  // Controls whether the user has expanded this collapsed tool group; exports always expand.
   const [isExpanded, setIsExpanded] = useState(false);
   const showChildren = isExpanded || isExporting;
 
-  const distinctToolNames = group.toolNames && group.toolNames.length > 0
-    ? group.toolNames
-    : [group.toolName];
+  const distinctToolNames = group.toolNames.length > 0 ? group.toolNames : [group.toolName];
   const isMixed = distinctToolNames.length > 1;
   const config = getToolConfig(group.toolName).input;
   const label = isMixed
@@ -137,31 +107,20 @@ function ToolGroupContainer({
     : config.colorScheme?.icon || 'text-muted-foreground';
   const singleIcon = getToolGroupIcon(config.icon, label);
 
-  const toolCount = group.toolCount
-    ?? (group.messages.filter((message) => message.isToolUse).length || group.messages.length);
-  const thinkingCount = group.thinkingCount ?? 0;
-  const isRunning = group.messages.some((message) => message.isToolUse && message.toolStatus === 'in_progress');
-  const preview = group.preview;
-  const groupDiffStats = useGroupDiffStats(group.toolName, group.messages, createDiff);
-
-  // Keys only have to be unique among this group's own rows, so repeats of the
-  // same key are disambiguated here by occurrence.
-  const messageKeys = useMemo(() => {
-    const occurrences = new Map<string, number>();
-    return group.messages.map((message) => {
-      const key = getMessageKey(message);
-      const seen = occurrences.get(key) ?? 0;
-      occurrences.set(key, seen + 1);
-      return seen === 0 ? key : `${key}__${seen}`;
-    });
-  }, [group.messages, getMessageKey]);
+  const isRunning = group.items.some((item) => (
+    item.kind === 'tool'
+    && (
+      item.toolStatus === 'in_progress'
+      || item.toolStatus === 'running'
+      || (!item.toolStatus && !item.toolResult)
+    )
+  ));
+  const groupDiffStats = useGroupDiffStats(group.toolName, group.items, createDiff);
 
   return (
     <div className="chat-message tool px-3 sm:px-0" data-message-timestamp={group.timestamp || undefined}>
       <button
         type="button"
-        // A tonal block rather than a striped row: the tool's colour lives on its
-        // icon tile, so a run of grouped calls reads as one quiet object.
         className="press-soft squircle group flex w-full items-center gap-2 rounded-2xl bg-muted/70 px-3 py-2 text-left hover:bg-muted"
         onClick={() => setIsExpanded((current) => !current)}
         aria-expanded={isExpanded}
@@ -175,18 +134,18 @@ function ToolGroupContainer({
         </span>
         <span className="min-w-0 flex-shrink-0 text-xs font-medium text-foreground">{label}</span>
         <span className="flex-shrink-0 rounded-full bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-          x{toolCount}
+          x{group.toolCount}
         </span>
-        {thinkingCount > 0 && (
+        {group.thinkingCount > 0 && (
           <span className="flex flex-shrink-0 items-center gap-1 rounded-full bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
             <Brain className="h-3 w-3" aria-hidden />
-            {thinkingCount > 1 ? `x${thinkingCount}` : null}
+            {group.thinkingCount > 1 ? `x${group.thinkingCount}` : null}
           </span>
         )}
-        {preview && (
+        {group.preview && (
           <>
             <span className="text-[10px] text-muted-foreground/40">/</span>
-            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{preview}</span>
+            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{group.preview}</span>
           </>
         )}
         {(isRunning || groupDiffStats) && (
@@ -204,15 +163,13 @@ function ToolGroupContainer({
 
       {showChildren && (
         <div className="mt-2 space-y-2 border-l border-border/60 pl-3 sm:space-y-3">
-          {group.messages.map((message, index) => (
+          {group.items.map((item, index) => (
             <MessageComponent
-              key={messageKeys[index]}
-              message={message}
-              prevMessage={index > 0 ? group.messages[index - 1] : prevMessage}
+              key={item.id}
+              item={item}
+              prevItem={index > 0 ? group.items[index - 1] : prevItem}
               createDiff={createDiff}
               onFileOpen={onFileOpen}
-              onShowSettings={onShowSettings}
-              onGrantToolPermission={onGrantToolPermission}
               showRawParameters={showRawParameters}
               showThinking={showThinking}
               selectedProject={selectedProject}
@@ -225,14 +182,4 @@ function ToolGroupContainer({
   );
 }
 
-/**
- * Memoized for the transcript re-renders that are not message changes — the
- * pane re-renders when isProcessing or the activity indicator flips, and on
- * every 100ms stream tick, and the group is unchanged then.
- *
- * Bailing out depends on two identities the pane keeps stable on its side:
- * `group`, which groupConsecutiveTools reuses while the run's rows are
- * unchanged, and `getMessageKey`, a module-level function. Adding a prop
- * rebuilt per render here would cost every group on screen a render per tick.
- */
 export default memo(ToolGroupContainer);

@@ -5,7 +5,7 @@ import { test } from 'vitest';
 
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
 import type { ServerEvent, ProjectSession, PendingPermissionRequest } from '@/shared/types';
-import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
+import type { TimelineStore } from '@/modules/chat/hooks/useTimelineStore';
 
 /**
  * Answering a permission prompt resolves it over the inbound socket only, but
@@ -25,7 +25,6 @@ const renderHandlers = () => {
       listener = fn;
       return () => { listener = null; };
     },
-    provider: 'claude',
     selectedSession: { id: 'viewed-session' } as ProjectSession,
     currentSessionId: 'viewed-session',
     setTokenBudget: () => {},
@@ -33,12 +32,18 @@ const renderHandlers = () => {
     setPendingPermissionRequests: (next) => {
       pending = typeof next === 'function' ? next(pending) : next;
     },
-
-
-    lastSeqRef: { current: new Map() },
     statusCheckSentAtRef: { current: new Map() },
-    requestLatestMessages: async () => {},
-    sessionStore: { appendRealtime: () => {} } as unknown as SessionStore,
+    timelineStore: {
+      applyUpsert: () => {},
+      applyDelta: () => {},
+      applyReset: () => {},
+      finalizeStreaming: () => {},
+      fetchLatest: async () => ({}),
+      getItems: () => [],
+      getSlotSnapshot: () => undefined,
+      addLocalItem: () => {},
+      updateTokenUsage: () => {},
+    } as unknown as TimelineStore,
   }));
 
   const dispatch = (event: ServerEvent) => listener?.(event);

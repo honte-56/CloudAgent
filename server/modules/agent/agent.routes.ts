@@ -549,7 +549,24 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
      * always empty.)
      */
     getAssistantMessages() {
-      return this.messages.filter((msg) => msg && msg.kind === 'text' && msg.role === 'assistant');
+      const byId = new Map();
+      const unnamed = [];
+      for (const msg of this.messages) {
+        if (!msg) continue;
+        if (
+          msg.kind === 'timeline_upsert'
+          && msg.item?.kind === 'assistant'
+          && !msg.item.isStreaming
+          && !msg.item.isTaskNotification
+        ) {
+          const entry = { ...msg.item, role: 'assistant' };
+          if (msg.item.id) byId.set(msg.item.id, entry);
+          else unnamed.push(entry);
+        } else if (msg.kind === 'text' && msg.role === 'assistant') {
+          unnamed.push(msg);
+        }
+      }
+      return [...byId.values(), ...unnamed];
     }
 
     /**

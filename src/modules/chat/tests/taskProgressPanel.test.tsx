@@ -12,7 +12,7 @@ vi.mock('@/shared/api', async importOriginal => {
 });
 const project = { projectId: 'project', displayName: 'Project', fullPath: '/workspace' } as Project;
 function result(content: string): TaskProgressSnapshot {
-  return { parentSessionId: 'parent', toolUseId: 'launch', provider: 'codex', title: 'Packager', kind: 'conversation', status: 'running', updatedAt: new Date().toISOString(), messages: [{ id: 'progress', kind: 'text', role: 'assistant', provider: 'codex', sessionId: 'child', content, timestamp: '2026-11-04T00:00:00Z' }] };
+  return { parentSessionId: 'parent', toolUseId: 'launch', provider: 'codex', title: 'Packager', kind: 'conversation', status: 'running', updatedAt: new Date().toISOString(), messages: [{ id: 'progress', position: 1, kind: 'assistant', content, timestamp: '2026-11-04T00:00:00Z' }] };
 }
 const response = (content: string) => ({ ok: true, json: async () => ({ data: result(content) }) });
 beforeEach(() => { progress.mockReset(); vi.useFakeTimers(); });
@@ -20,7 +20,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 test('task chips open the sidebar callback and keep stop separate from viewing', () => {
   const open = vi.fn(), reveal = vi.fn(), send = vi.fn();
-  render(<BackgroundTasksStrip messages={[{ type: 'assistant', content: '', timestamp: new Date(), isToolUse: true, toolName: 'Bash', toolId: 'launch', taskStatus: { status: 'running', taskId: 'task', description: 'Packager' } }]}
+  render(<BackgroundTasksStrip items={[{ id: 'tool:launch', position: 1, kind: 'tool', content: '', timestamp: new Date().toISOString(), toolName: 'Bash', toolId: 'launch', taskStatus: { status: 'running', taskId: 'task', description: 'Packager' } }]}
     sessionId="parent" sendMessage={send} onReveal={reveal} onLoadAll={() => {}} onOpenTask={open} />);
   fireEvent.click(screen.getByRole('button', { name: /Command.*Packager/ }));
   expect(open).toHaveBeenCalledWith('launch', expect.stringContaining('Packager'));

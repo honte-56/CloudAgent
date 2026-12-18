@@ -3,11 +3,10 @@ import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import '@/modules/i18n';
-import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
-import type { NormalizedMessage } from '@/shared/types';
+import type { TimelineItem } from '@/shared/types';
 
 // `toolUseResult` values recorded by Claude Code 2.1.280 with
 // CLAUDE_CODE_BASH_EDIT_DIFF=1, copied from real transcript lines with the
@@ -367,37 +366,25 @@ describe('what a Bash command changed', () => {
 });
 
 describe('a live Bash result reaching the transcript', () => {
-  // The rows the server streams for one Bash call: the tool_use, then its
-  // tool_result carrying the SDK frame's `tool_use_result` as `toolUseResult`.
-  const liveRows: NormalizedMessage[] = [
-    {
-      id: 'row-use',
-      sessionId: 'session-1',
-      timestamp: '2026-10-02T20:08:04.000Z',
-      provider: 'claude',
-      kind: 'tool_use',
-      toolName: 'Bash',
-      toolId: 'toolu_live',
-      toolInput: { command: "sed -i 's/two/TWO/' g.txt", description: 'Edit g.txt' },
-    },
-    {
-      id: 'row-result',
-      sessionId: 'session-1',
-      timestamp: '2026-10-02T20:08:05.000Z',
-      provider: 'claude',
-      kind: 'tool_result',
-      toolId: 'toolu_live',
+  const liveItem: TimelineItem = {
+    id: 'tool:toolu_live',
+    position: 1,
+    kind: 'tool',
+    timestamp: '2026-10-02T20:08:04.000Z',
+    toolName: 'Bash',
+    toolId: 'toolu_live',
+    toolInput: { command: "sed -i 's/two/TWO/' g.txt", description: 'Edit g.txt' },
+    toolResult: {
       content: '(Bash completed with no output)',
       isError: false,
       toolUseResult: TWO_FILES_CHANGED,
     },
-  ];
+  };
 
   it('shows the diff under the command row', () => {
-    const [message] = normalizedToChatMessages(liveRows);
     const { container } = render(
       <UiPreferencesProvider>
-        <MessageComponent message={message} prevMessage={null} createDiff={() => []} provider="claude" />
+        <MessageComponent item={liveItem} prevItem={null} createDiff={() => []} provider="claude" />
       </UiPreferencesProvider>,
     );
 

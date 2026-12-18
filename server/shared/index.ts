@@ -1,6 +1,8 @@
 export {
   appendFilesInputTag,
   buildCodexInputItems,
+  isImageAttachmentDescriptor,
+  normalizeAttachmentDescriptors,
   normalizeImageDescriptors,
   parseFilesInputTag,
   parseImagesInputTag,
@@ -12,8 +14,30 @@ export {
   normalizeProviderTimestamp,
   sanitizeLeafDirectoryName,
   sliceTailPage,
+  stripRuntimeInstructions,
 } from './utils.js';
-export { prepareTranscriptMessages } from './message-unification.js';
+export { prepareTranscriptMessages, truncateNestedOutput } from './message-unification.js';
+// Database, Providers, and WebSocket share the unified timeline projection model and folding helpers.
+export {
+  appendSubagentChildMessage,
+  buildToolTimelineItem,
+  createLiveChecklistTracker,
+  foldNormalizedMessagesToTimelineItems,
+  formatToolResultContent,
+  isLegacyCodexControlSignal,
+  mergeLiveTaskStatus,
+  parseTaskNotificationBlock,
+  resolveTimelineItemId,
+  stripProposedPlanEnvelope,
+} from './timeline-projection.js';
+export type {
+  TimelineDeltaEvent,
+  TimelineItem,
+  TimelineLiveTaskStatus,
+  TimelineResetEvent,
+  TimelineSnapshot,
+  TimelineUpsertEvent,
+} from './types.js';
 // WebSocket authentication and Agent routes use the existing upgrade/provider contracts.
 export type { AuthenticatedWebSocketRequest, ProviderRunFunction } from './types.js';
 export type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter, SessionExecutionOwner, ProviderRunReservation } from './types.js';

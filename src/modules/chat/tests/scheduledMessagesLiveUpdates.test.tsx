@@ -7,7 +7,7 @@ import '@/modules/i18n';
 import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
 import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
-import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
+import type { TimelineStore } from '@/modules/chat/hooks/useTimelineStore';
 import { api } from '@/shared/api';
 import type { ProjectSession, ScheduledMessage, ServerEvent } from '@/shared/types';
 
@@ -213,16 +213,16 @@ test('the announcement never lands in the transcript', () => {
       listener = fn;
       return () => { listener = null; };
     },
-    provider: 'claude',
     selectedSession: { id: SESSION_ID } as ProjectSession,
     currentSessionId: SESSION_ID,
     setTokenBudget: () => {},
     pendingPermissionRequests: [],
     setPendingPermissionRequests: () => {},
-    lastSeqRef: { current: new Map() },
     statusCheckSentAtRef: { current: new Map() },
-    requestLatestMessages: async () => {},
-    sessionStore: { appendRealtime: (...args: unknown[]) => appended.push(args) } as unknown as SessionStore,
+    timelineStore: {
+      applyUpsert: (...args: unknown[]) => appended.push(args),
+      addLocalItem: (...args: unknown[]) => appended.push(args),
+    } as unknown as TimelineStore,
   }));
 
   act(() => {

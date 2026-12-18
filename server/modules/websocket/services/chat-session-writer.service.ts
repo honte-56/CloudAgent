@@ -1,10 +1,7 @@
 import { WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
-import type {
-  LLMProvider,
-  NormalizedMessage,
-  RealtimeClientConnection,
-} from '@/shared/types.js';
-import { createCompleteMessage, readObjectRecord } from '@/shared/utils.js';
+import type { LLMProvider, NormalizedMessage } from '@/shared/index.js';
+import { createCompleteMessage, readObjectRecord } from '@/shared/index.js';
+import type { RealtimeClientConnection } from '@/shared/types.js';
 
 type ChatSessionWriterOptions = {
   connection: RealtimeClientConnection | null;
@@ -12,70 +9,31 @@ type ChatSessionWriterOptions = {
   provider: LLMProvider;
   /** Provider-native id when resuming an existing session, otherwise null. */
   providerSessionId: string | null;
-  /**
-   * Invoked the moment the provider runtime reveals its native session id
-   * (either via `setSessionId` or a `session_created` event). The registry
-   * persists the app-id-to-provider-id mapping from this callback.
-   */
+  /** Invoked when the provider runtime reveals its native session id. */
   onProviderSessionId: (providerSessionId: string) => void;
-  /**
-   * Remaps/sequences/buffers one outbound live event. Implemented by the chat
-   * run registry; the writer never forwards a provider event untouched.
-   * Returns `null` when the event must be dropped (duplicate terminal
-   * `complete` after an abort already completed the run).
-   */
-  decorateOutboundEvent: (message: NormalizedMessage) => NormalizedMessage | null;
+  /** Projects one normalized provider event into the unified SQLite timeline and returns outbound wire frames. */
+  projectOutboundEvent: (message: NormalizedMessage) => unknown | unknown[] | null;
 };
 
+const STREAM_COALESCE_KEY_DEFAULT = '__default__';
+const STREAM_COALESCE_INTERVAL_MS = 50;
+
 /**
- * Gateway writer handed to provider runtimes instead of a raw websocket writer.
- *
- * It exposes the exact same surface as `WebSocketWriter` (`send`,
- * `setSessionId`, `getSessionId`, `updateWebSocket`, `userId`,
- * `isWebSocketWriter`) so the provider runtime adapters need zero changes —
- * but everything that flows through
- * it is translated from the provider's world into the app's protocol:
- *
- * - `session_created` events are swallowed and turned into a provider-id
- *   mapping; the frontend never learns provider-native ids.
- * - every other event gets `sessionId` remapped to the app session id and a
- *   per-run `seq` assigned before being forwarded.
- * - `setSessionId(...)` calls (used by runtimes to label captured ids) are
- *   intercepted and recorded as the provider-id mapping as well.
+ * Used by WebSocket (`chat-run-registry.service.ts`) as the gateway writer
+ * handed to provider runtimes in place of a raw websocket writer.
  */
 export class ChatSessionWriter {
   userId: string | number | null;
-  /**
-   * Some runtimes feature-detect their writer with this flag; keep it so the
-   * gateway writer is a drop-in replacement for `WebSocketWriter`.
-   */
   isWebSocketWriter = true;
 
   private readonly options: ChatSessionWriterOptions;
-  /**
-   * Every socket currently watching this run, not just the one that started
-   * it. A session can legitimately be open in more than one place — a second
-   * browser tab, a phone alongside a laptop, the desktop app beside the web
-   * app — and each of those subscribes through `attachConnection`.
-   *
-   * Holding a single connection here meant the newest subscriber took the
-   * stream away from everyone before it, so a second tab silently froze
-   * mid-run and only caught up on the next REST history refresh.
-   */
   private readonly connections = new Set<RealtimeClientConnection>();
-  /**
-   * The provider-native session id as the runtime knows it. Kept locally
-   * (besides the registry) because runtimes read it back via `getSessionId()`
-   * to label their own outgoing events — those labels are remapped on send
-   * anyway, but the runtime-visible value must stay provider-native.
-   */
   private providerSessionId: string | null;
+  private pendingDeltas = new Map<string, NormalizedMessage>();
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: ChatSessionWriterOptions) {
     this.options = options;
-    // A run started by a timer has no audience yet. Everything still goes
-    // through `decorateOutboundEvent` into the run's replay buffer, so a
-    // client that subscribes mid-run catches up from the beginning.
     if (options.connection) {
       this.connections.add(options.connection);
     }
@@ -83,45 +41,52 @@ export class ChatSessionWriter {
     this.providerSessionId = options.providerSessionId;
   }
 
-  private pendingDeltas = new Map<string, NormalizedMessage>();
-  private flushTimer: ReturnType<typeof setTimeout> | null = null;
-
-  /** Flushes batched text before control events or a reconnect snapshot. */
+  /** Flushes coalesced stream/thinking snapshots before control frames or reconnect reads. */
   flush(): void {
-    if (this.flushTimer) clearTimeout(this.flushTimer);
-    this.flushTimer = null;
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
     for (const [key, message] of this.pendingDeltas) {
-      const outbound = this.options.decorateOutboundEvent(message);
       this.pendingDeltas.delete(key);
-      if (outbound) this.forward(outbound);
+      const outbound = this.options.projectOutboundEvent(message);
+      this.forwardOutbound(outbound);
     }
   }
 
   send(data: unknown): void {
     const record = readObjectRecord(data);
     if (!record || typeof record.kind !== 'string') {
-      // Provider runtimes only emit kind-based normalized messages. Anything
-      // else indicates a programming error; drop it rather than leaking an
-      // un-remapped payload to the client.
       console.error('[ChatSessionWriter] Dropping non-normalized outbound payload', data);
       return;
     }
 
     const message = record as NormalizedMessage;
-    if (message.kind === 'stream_delta' && message.messageKey) {
-      const previous = this.pendingDeltas.get(message.messageKey);
-      this.pendingDeltas.set(message.messageKey, { ...message,
+    // Coalesce high-frequency streaming text deltas AND snapshot thinking streams (Antigravity).
+    const isCoalesceableDelta = message.kind === 'stream_delta' && !message.parentToolUseId;
+    const isCoalesceableThinking = message.kind === 'thinking' && message.streamSnapshot === true && !message.parentToolUseId;
+    if (isCoalesceableDelta || isCoalesceableThinking) {
+      const coalesceKey = `${message.kind}:${message.messageKey || message.id || STREAM_COALESCE_KEY_DEFAULT}`;
+      const previous = this.pendingDeltas.get(coalesceKey);
+      this.pendingDeltas.set(coalesceKey, {
+        ...message,
         timestamp: previous?.timestamp ?? message.timestamp,
-        content: message.streamSnapshot ? message.content : (previous?.content ?? '') + (message.content ?? '') });
-      if (!this.flushTimer) this.flushTimer = setTimeout(() => {
-        try { this.flush(); } catch (error) {
-          // Keep undelivered fragments for the next flush. A journal failure
-          // must not become an unhandled timer exception that kills all runs.
-          console.error('[ChatSessionWriter] Stream flush failed:', error);
-        }
-      }, 50);
+        content: message.streamSnapshot
+          ? message.content
+          : (previous?.content ?? '') + (message.content ?? ''),
+      });
+      if (!this.flushTimer) {
+        this.flushTimer = setTimeout(() => {
+          try {
+            this.flush();
+          } catch (error) {
+            console.error('[ChatSessionWriter] Stream flush failed:', error);
+          }
+        }, STREAM_COALESCE_INTERVAL_MS);
+      }
       return;
     }
+
     this.flush();
 
     if (message.kind === 'session_created') {
@@ -132,21 +97,14 @@ export class ChatSessionWriter {
       if (announcedId) {
         this.captureProviderSessionId(announcedId);
       }
-      // Swallowed on purpose: the frontend already has the stable app session
-      // id, so there is no client-side handoff to perform anymore.
       return;
     }
 
-    const outbound = this.options.decorateOutboundEvent(message);
-    if (outbound) {
-      this.forward(outbound);
-    }
+    const outbound = this.options.projectOutboundEvent(message);
+    this.forwardOutbound(outbound);
   }
 
-  /**
-   * Emits the synthetic terminal `complete` for runs that ended without one
-   * (runtime crash before completing, or user abort).
-   */
+  /** Emits the synthetic terminal `complete` for aborted or crashed runs. */
   sendComplete(opts: { exitCode: number; aborted?: boolean }): void {
     this.flush();
     const message = createCompleteMessage({
@@ -155,26 +113,20 @@ export class ChatSessionWriter {
       exitCode: opts.exitCode,
       aborted: opts.aborted,
     });
-    const outbound = this.options.decorateOutboundEvent(message);
-    if (outbound) {
-      this.forward(outbound);
-    }
+    const outbound = this.options.projectOutboundEvent(message);
+    this.forwardOutbound(outbound);
   }
 
-  /**
-   * Adds a socket to the run's live audience. Named for the `WebSocketWriter`
-   * method it stands in for, so runtime adapters keep working unchanged —
-   * but it adds rather than replaces.
-   */
+  /** Adds a socket to this run's live audience without replacing existing tabs. */
   updateWebSocket(newConnection: RealtimeClientConnection): void {
     this.connections.add(newConnection);
   }
 
-  /**
-   * Open subscriber sockets from a previous turn of the same session so a
-   * second tab watching the conversation keeps receiving live events when
-   * another client starts the next run.
-   */
+  /** Removes a closed socket from this run's audience. */
+  removeWebSocket(connection: RealtimeClientConnection): void {
+    this.connections.delete(connection);
+  }
+
   listOpenConnections(): RealtimeClientConnection[] {
     return Array.from(this.connections).filter((connection) => connection.readyState === WS_OPEN_STATE);
   }
@@ -191,21 +143,30 @@ export class ChatSessionWriter {
     if (!providerSessionId || this.providerSessionId === providerSessionId) {
       return;
     }
-
     this.options.onProviderSessionId(providerSessionId);
     this.providerSessionId = providerSessionId;
   }
 
-  private forward(message: NormalizedMessage): void {
-    const payload = JSON.stringify(message);
+  private forwardOutbound(outbound: unknown | unknown[] | null): void {
+    if (!outbound) return;
+    if (Array.isArray(outbound)) {
+      for (const frame of outbound) {
+        if (frame) this.forward(frame);
+      }
+      return;
+    }
+    this.forward(outbound);
+  }
 
-    // Sending is also when dead sockets get collected: a refreshed tab leaves
-    // its old connection behind, and without dropping it here the set would
-    // grow for the whole life of the run. Deleting during iteration is safe
-    // for a Set — the removed entry is simply not revisited.
+  private forward(frame: unknown): void {
+    const payload = JSON.stringify(frame);
     for (const connection of this.connections) {
       if (connection.readyState === WS_OPEN_STATE) {
-        try { connection.send(payload); } catch { this.connections.delete(connection); }
+        try {
+          connection.send(payload);
+        } catch {
+          this.connections.delete(connection);
+        }
       } else {
         this.connections.delete(connection);
       }

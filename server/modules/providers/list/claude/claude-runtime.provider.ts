@@ -40,7 +40,6 @@ import {
   notifyRunStopped,
   notifyUserIfEnabled
 } from '@/modules/notifications/index.js';
-import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
 import { providerPlanUsageService } from '@/modules/providers/services/provider-plan-usage.service.js';
 import {
   getReportedClaudeContextWindow,
@@ -404,9 +403,6 @@ function addSession(sessionId: any, queryInstance: any, writer: any = null, rele
     releaseInput: releaseInput || carried?.releaseInput || null,
     reopenInput: reopenInput || carried?.reopenInput || null
   });
-  // The history reader reports a background agent as running or stopped by
-  // whether this entry exists, and the cached history does not see this map.
-  sessionHistoryCache.invalidate(sessionId);
 }
 
 /**
@@ -452,9 +448,6 @@ function removeSession(sessionId: any) {
   activeSessions.delete(sessionId);
   // No process, no background work: anything still tracked was killed with it.
   backgroundWork.clear(sessionId);
-  // See addSession: a page cached while the process was up still says
-  // `running` for any agent that never reported back.
-  sessionHistoryCache.invalidate(sessionId);
 }
 
 /**
@@ -1467,14 +1460,9 @@ async function queryClaudeSDK(command: any, options: any = {}, ws: any, context:
 
       // Only a turn's `result` states the window of the model that served it.
       const turnContextWindow = readReportedContextWindow(message, mainThreadModel);
-      const contextWindowChanged = Boolean(turnContextWindow) && turnContextWindow !== reportedContextWindow;
       if (turnContextWindow) {
         reportedContextWindow = turnContextWindow;
         rememberClaudeContextWindow(message.session_id || capturedSessionId, turnContextWindow);
-        if (contextWindowChanged && sessionKey()) {
-          // A history page cached before this turn ended carries the old total.
-          sessionHistoryCache.invalidate(sessionKey());
-        }
       }
 
       // Extract and send token budget updates from assistant usage payloads,

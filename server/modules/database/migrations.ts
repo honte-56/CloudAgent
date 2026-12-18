@@ -9,6 +9,9 @@ import {
   PROVIDER_MODELS_TABLE_SCHEMA_SQL,
   PUSH_SUBSCRIPTIONS_TABLE_SCHEMA_SQL,
   SESSION_DRAFTS_TABLE_SCHEMA_SQL,
+  SESSION_TIMELINE_INDEXES_SQL,
+  SESSION_TIMELINE_ITEMS_TABLE_SCHEMA_SQL,
+  SESSION_TIMELINE_STATE_TABLE_SCHEMA_SQL,
   SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL,
   SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL,
   SESSIONS_TABLE_SCHEMA_SQL,
@@ -664,6 +667,14 @@ export const runMigrations = (db: Database) => {
       console.log('Running migration: Dropping legacy workspace_original_paths table');
       db.exec('DROP TABLE workspace_original_paths');
     }
+
+    db.exec(SESSION_TIMELINE_STATE_TABLE_SCHEMA_SQL);
+    db.exec(SESSION_TIMELINE_ITEMS_TABLE_SCHEMA_SQL);
+    db.exec(SESSION_TIMELINE_INDEXES_SQL);
+
+    // Drop legacy WebSocket-only replay buffer tables replaced by session_timeline_items.
+    db.exec('DROP TABLE IF EXISTS chat_events');
+    db.exec('DROP TABLE IF EXISTS chat_event_cursors');
 
     db.exec(LAST_SCANNED_AT_SQL);
     console.log('Database migrations completed successfully');

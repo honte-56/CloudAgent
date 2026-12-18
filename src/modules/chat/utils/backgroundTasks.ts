@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 
-import type { BackgroundTaskStatus, BackgroundTaskSummary, ChatMessage, WorkflowAgentProgress } from '@/shared/types';
+import type { BackgroundTaskStatus, BackgroundTaskSummary, TimelineItem, WorkflowAgentProgress } from '@/shared/types';
 
 /**
  * Settles one background task's status from its two sources.
@@ -29,8 +29,8 @@ export function resolveBackgroundTaskStatus(
  * call the live stream reported on (via `taskStatus`). Undefined for a row
  * that launched nothing.
  */
-export function readBackgroundTaskStatus(message: ChatMessage): BackgroundTaskStatus | undefined {
-  return resolveBackgroundTaskStatus(message.workflow?.status ?? message.subagent?.status, message.taskStatus?.status);
+export function readBackgroundTaskStatus(item: TimelineItem): BackgroundTaskStatus | undefined {
+  return resolveBackgroundTaskStatus(item.workflow?.status ?? item.subagent?.status, item.taskStatus?.status);
 }
 
 /**
@@ -39,26 +39,23 @@ export function readBackgroundTaskStatus(message: ChatMessage): BackgroundTaskSt
  * agent or workflow, the shell's `backgroundTaskId` for a backgrounded
  * command. Undefined when neither has named it.
  */
-export function readBackgroundTaskId(message: ChatMessage): string | undefined {
-  if (message.taskStatus?.taskId) {
-    return message.taskStatus.taskId;
+export function readBackgroundTaskId(item: TimelineItem): string | undefined {
+  if (item.taskStatus?.taskId) {
+    return item.taskStatus.taskId;
   }
-  // A workflow's acknowledgement names its task; a backgrounded command's
-  // names it `backgroundTaskId`; a background agent's carries only `agentId`,
-  // which is the same id the SDK's task events use for it.
-  const acknowledgement = message.toolResult?.toolUseResult as { taskId?: unknown; backgroundTaskId?: unknown; agentId?: unknown } | undefined;
+  const acknowledgement = item.toolResult?.toolUseResult as { taskId?: unknown; backgroundTaskId?: unknown; agentId?: unknown } | undefined;
   const acknowledged = acknowledgement?.taskId ?? acknowledgement?.backgroundTaskId ?? acknowledgement?.agentId;
   return typeof acknowledged === 'string' && acknowledged ? acknowledged : undefined;
 }
 
 /** A tool call that launched a background task; its id is what the task's events are keyed by. */
-type BackgroundLaunchRow = ChatMessage & { toolId: string };
+type BackgroundLaunchRow = TimelineItem & { toolId: string };
 
 /** The tool calls in a transcript whose background task is still running, in transcript order. */
-export function listRunningBackgroundLaunches(messages: ChatMessage[]): BackgroundLaunchRow[] {
-  return messages.filter(
-    (message): message is BackgroundLaunchRow =>
-      Boolean(message.isToolUse && message.toolId) && readBackgroundTaskStatus(message) === 'running',
+export function listRunningBackgroundLaunches(items: TimelineItem[]): BackgroundLaunchRow[] {
+  return items.filter(
+    (item): item is BackgroundLaunchRow =>
+      item.kind === 'tool' && Boolean(item.toolId) && readBackgroundTaskStatus(item) === 'running',
   );
 }
 
@@ -67,29 +64,24 @@ const TASK_TYPE_BY_TOOL: Record<string, string> = { Workflow: 'local_workflow', 
 
 /**
  * The background tasks a transcript still has running, in the shape the
- * activity map holds them: what a session shows as background work once its
- * turn ends, until the running-sessions poll reports on it. The rows are the
- * ones the strip lists, minus any whose task nothing has named — those the
- * poll alone can report, and nothing here could stop.
+ * activity map holds them.
  */
-export function collectRunningBackgroundTasks(messages: ChatMessage[]): BackgroundTaskSummary[] {
+export function collectRunningBackgroundTasks(items: TimelineItem[]): BackgroundTaskSummary[] {
   const tasks: BackgroundTaskSummary[] = [];
-  for (const message of listRunningBackgroundLaunches(messages)) {
-    const taskId = readBackgroundTaskId(message);
+  for (const item of listRunningBackgroundLaunches(items)) {
+    const taskId = readBackgroundTaskId(item);
     if (!taskId) {
       continue;
     }
-    const live = message.taskStatus;
-    const workflowName = live?.workflowName ?? message.workflow?.name;
+    const live = item.taskStatus;
+    const workflowName = live?.workflowName ?? item.workflow?.name;
     tasks.push({
       taskId,
-      toolUseId: message.toolId,
-      taskType: live?.taskType ?? TASK_TYPE_BY_TOOL[message.toolName ?? ''] ?? 'local_agent',
-      description: live?.description ?? message.subagent?.description ?? '',
+      toolUseId: item.toolId,
+      taskType: live?.taskType ?? TASK_TYPE_BY_TOOL[item.toolName ?? ''] ?? 'local_agent',
+      description: live?.description ?? item.subagent?.description ?? '',
       ...(workflowName ? { workflowName } : {}),
-      // The call is the launch: the SDK's start event follows it within the
-      // same second.
-      startedAt: new Date(message.timestamp).getTime(),
+      startedAt: new Date(item.timestamp).getTime(),
     });
   }
   return tasks;

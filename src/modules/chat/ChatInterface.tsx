@@ -1,4 +1,3 @@
-import { TaskProgressPanel } from '@/modules/chat/transcript/TaskProgressPanel';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
@@ -13,23 +12,24 @@ import { TranscriptSessionContext } from '@/modules/chat/context/TranscriptSessi
 import { api, readApiErrorMessage } from '@/shared/api';
 import { SessionExecutionNotice } from '@/shared/ui/SessionExecutionNotice';
 import type {
-  ChatMessage,
   Project,
   ProjectSession,
   SessionEstablishedContext,
   SessionNavigationOptions,
+  TimelineItem,
 } from '@/shared/types';
 import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
 import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
-import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
+import { useTimelineStore } from '@/modules/chat/hooks/useTimelineStore';
 import {
   useProcessingSessions,
   useSessionProtectionActions,
 } from '@/shared/context/SessionProtectionContext';
-import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
+import { MessagesTimeline } from '@/modules/chat/transcript/MessagesTimeline';
+import { TaskProgressPanel } from '@/modules/chat/transcript/TaskProgressPanel';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
 
@@ -46,16 +46,14 @@ type ChatInterfaceProps = {
   showRawParameters?: boolean;
   showThinking?: boolean;
   sendByCtrlEnter?: boolean;
-  externalMessageUpdate?: number;
   newSessionTrigger?: number;
-  onTaskClick?: (...args: unknown[]) => void;
   onShowAllTasks?: (() => void) | null;
 };
 
 /**
  * Used by the project-workspace module (via the chat barrel) to render a
- * project session's chat tab; it owns the session, provider, realtime and
- * composer state that ChatMessagesPane and ChatComposer render.
+ * project session's chat tab; owns the timeline store, provider, realtime,
+ * and composer state rendered by MessagesTimeline and ChatComposer.
  */
 function ChatInterface({
   isActive,
@@ -70,14 +68,12 @@ function ChatInterface({
   showRawParameters,
   showThinking,
   sendByCtrlEnter,
-  externalMessageUpdate,
   newSessionTrigger,
   onShowAllTasks,
 }: ChatInterfaceProps) {
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
   const { subscribe } = useWebSocket();
   const { t } = useTranslation('chat');
-  // Warm availability while the conversation loads, before the user opens a model menu.
   useEffect(() => { void refreshProviderAvailability(); }, []);
   const processingSessions = useProcessingSessions();
   const {
@@ -87,19 +83,11 @@ function ChatInterface({
     getSessionActivity,
   } = useSessionProtectionActions();
 
-  // The side panel belongs to its parent conversation and leaves the draft and scroll position mounted.
+  // Read-only background task side drawer scoped to the active conversation.
   const [openTask, setOpenTask] = useState<{ sessionId: string; toolUseId: string; title: string } | null>(null);
   const closeTask = useCallback(() => setOpenTask(null), []);
-  const sessionStore = useSessionStore();
-  // When each session's `chat.subscribe` was last sent; idle acks older than
-  // a later local request are discarded as stale.
+  const timelineStore = useTimelineStore();
   const statusCheckSentAtRef = useRef(new Map<string, number>());
-  // Highest live `seq` observed per session. Written by the realtime handler
-  // on every sequenced frame, read whenever a `chat.subscribe` is sent so the
-  // server replays only the events this client actually missed.
-  const lastSeqRef = useRef(new Map<string, number>());
-
-
 
   const {
     provider,
@@ -131,51 +119,42 @@ function ChatInterface({
   });
 
   const {
-    chatMessages,
-    addMessage,
+    timelineRef,
+    timelineItems,
+    addLocalItem,
     sessionActivity,
     isProcessing,
     canAbortSession,
     currentSessionId,
     setCurrentSessionId,
-    isLoadingSessionMessages,
-    isLoadingMoreMessages,
-    hasMoreMessages,
-    totalMessages,
+    isLoadingSession,
+    isLoadingMore,
+    hasMore,
+    hasSearchTarget,
     isUserScrolledUp,
-    hasUnreadUpdates,
     setIsUserScrolledUp,
+    hasUnreadUpdates,
     tokenBudget,
     setTokenBudget,
-    visibleMessages,
-    loadEarlierMessages,
-    revealMessage,
-    loadAllMessages,
+    highlightedItemId,
+    loadOlder,
     loadFullTranscript,
-    allMessagesLoaded,
-    isLoadingAllMessages,
-    loadAllJustFinished,
-    showLoadAllOverlay,
-    createDiff,
-    scrollContainerRef,
-    historyStartRef,
+    revealItem,
     scrollToBottom,
     scrollToBottomAndReset,
-    handleScroll,
-    requestLatestMessages,
+    syncAfterReconnect,
+    createDiff,
   } = useChatSessionState({
     isActive,
     selectedProject,
     selectedSession,
     ws,
     sendMessage,
-    externalMessageUpdate,
     newSessionTrigger,
     processingSessions,
-    onSessionIdle,
+    showThinking,
     statusCheckSentAtRef,
-    lastSeqRef,
-    sessionStore,
+    timelineStore,
   });
 
   const openTaskProgress = useCallback((toolUseId: string, title: string) => {
@@ -184,9 +163,6 @@ function ChatInterface({
   }, [selectedSession?.id, currentSessionId]);
   const taskForCurrentSession = openTask?.sessionId === (selectedSession?.id || currentSessionId) ? openTask : null;
 
-  // Brand-new conversation: the composer allocated a stable session id via
-  // the session gateway before the first send. Record it locally and put it
-  // in the URL — this id never changes again, so there is no later handoff.
   const handleSessionEstablished = useCallback<NonNullable<ChatInterfaceProps['onSessionEstablished']>>((sessionId, context) => {
     setCurrentSessionId(sessionId);
     onSessionEstablished?.(sessionId, context);
@@ -271,52 +247,29 @@ function ChatInterface({
     onFileOpen,
     onShowSettings,
     scrollToBottom,
-    addMessage,
+    addLocalItem,
     setIsUserScrolledUp,
     setPendingPermissionRequests,
     resolvePermissionModeForProvider,
   });
 
-  // On WebSocket reconnect, request a bounded persisted-tail sync (deferred
-  // while Chat is hidden), then re-subscribe — the
-  // `chat_subscribed` ack restores or clears the activity indicator, replays
-  // missed live events, and re-attaches a still-running stream to this socket.
-  const handleWebSocketReconnect = useCallback(async () => {
-    if (!selectedProject || !selectedSession) return;
-    await requestLatestMessages(selectedSession.id, isActive);
-    statusCheckSentAtRef.current.set(selectedSession.id, Date.now());
-    sendMessage({
-      type: 'chat.subscribe',
-      sessions: [{
-        sessionId: selectedSession.id,
-        lastSeq: lastSeqRef.current.get(selectedSession.id) ?? 0,
-      }],
-    });
-  }, [isActive, requestLatestMessages, selectedProject, selectedSession, sendMessage]);
-
   useChatRealtimeHandlers({
     isActive,
     subscribe,
-    provider,
     selectedSession,
     currentSessionId,
     setTokenBudget,
     pendingPermissionRequests,
     setPendingPermissionRequests,
-    lastSeqRef,
     statusCheckSentAtRef,
     onSessionProcessing,
     onSessionIdle,
     onSessionBackground,
     getSessionActivity,
-    onWebSocketReconnect: handleWebSocketReconnect,
-    requestLatestMessages,
-    sessionStore,
+    onWebSocketReconnect: syncAfterReconnect,
+    timelineStore,
   });
 
-  // Lets other modules (the quick settings Commands tab) hand text to the
-  // composer: append it after a separating space, then focus the textarea with
-  // the caret at the end once React has rendered the new value.
   const insertComposerText = useCallback((text: string) => {
     setInput((previous) => {
       const separator = previous && !/\s$/.test(previous) ? ' ' : '';
@@ -324,9 +277,7 @@ function ChatInterface({
     });
     window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
-      if (!textarea) {
-        return;
-      }
+      if (!textarea) return;
       textarea.focus();
       const caretPosition = textarea.value.length;
       textarea.setSelectionRange(caretPosition, caretPosition);
@@ -336,33 +287,19 @@ function ChatInterface({
   usePaletteOpsRegister({ insertComposerText });
 
   useEffect(() => {
-    if (!canAbortSession) {
-      return;
-    }
-
+    if (!canAbortSession) return;
     const handleGlobalEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented) {
-        return;
-      }
-
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented) return;
       event.preventDefault();
       handleAbortSession();
     };
-
     document.addEventListener('keydown', handleGlobalEscape, { capture: true });
-    return () => {
-      document.removeEventListener('keydown', handleGlobalEscape, { capture: true });
-    };
+    return () => document.removeEventListener('keydown', handleGlobalEscape, { capture: true });
   }, [canAbortSession, handleAbortSession]);
 
-
-  /**
-   * Branches the conversation into a new session that ends at this message,
-   * then opens it. The session being viewed is left exactly as it was.
-   */
   const forkInFlightRef = useRef(false);
-  const handleForkFromMessage = useCallback(async (message: ChatMessage) => {
-    const anchorId = message.forkAnchorId;
+  const handleForkFromItem = useCallback(async (item: TimelineItem) => {
+    const anchorId = item.forkAnchorId;
     const sourceSessionId = selectedSession?.id;
     if (!anchorId || !sourceSessionId || forkInFlightRef.current) return;
     forkInFlightRef.current = true;
@@ -375,29 +312,29 @@ function ChatInterface({
       }
       onNavigateToSession?.(forkedSessionId);
     } catch (error) {
-      addMessage({ type: 'error', content: `${t('message.forkFailed')} ${error instanceof Error ? error.message : String(error)}`, timestamp: new Date() });
-    } finally { forkInFlightRef.current = false; }
-  }, [onNavigateToSession, selectedSession?.id, addMessage, t]);
+      addLocalItem({
+        id: `local_fork_err_${Date.now()}`,
+        kind: 'error',
+        content: `${t('message.forkFailed')} ${error instanceof Error ? error.message : String(error)}`,
+        timestamp: new Date().toISOString(),
+      });
+    } finally {
+      forkInFlightRef.current = false;
+    }
+  }, [onNavigateToSession, selectedSession?.id, addLocalItem, t]);
 
   const { scheduledMessages, schedule: scheduleMessage, cancel: cancelScheduledMessage } =
     useScheduledMessages(currentSessionId || selectedSession?.id || null, subscribe);
 
-  /**
-   * Hands the composer's current text to the server to send later, and clears
-   * the box as a send would — the message has left the composer either way.
-   */
   const handleScheduleMessage = useCallback(async (scheduledFor: Date) => {
     const content = input.trim();
     if (!content) return;
-
     const scheduled = await scheduleMessage({
       content,
       scheduledFor,
       options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
     });
-    if (scheduled) {
-      setInput('');
-    }
+    if (scheduled) setInput('');
   }, [currentProviderEffort, currentProviderModel, input, permissionMode, scheduleMessage, setInput]);
 
   const permissionContextValue = useMemo(() => ({
@@ -405,16 +342,12 @@ function ChatInterface({
     handlePermissionDecision,
   }), [pendingPermissionRequests, handlePermissionDecision]);
 
-  // Lets markdown image paths in the transcript resolve against this project.
   const markdownWorkspaceValue = useMemo(() => ({
     projectId: selectedProject?.projectId ?? null,
   }), [selectedProject?.projectId]);
 
-  // Lets a workflow card fetch its agents' timelines for this session.
   const transcriptSessionValue = useMemo(() => ({ sessionId: currentSessionId }), [currentSessionId]);
 
-  // A composer pick becomes the default for new chats and, when a session is
-  // open, is recorded against that session so reopening it restores this model.
   const handleSelectComposerModel = useCallback(async (model: string) => {
     try {
       await selectProviderModel(provider, model, currentSessionId || selectedSession?.id || null);
@@ -431,9 +364,6 @@ function ChatInterface({
     }
   }, [currentSessionId, provider, selectProviderEffort, selectedSession?.id]);
 
-  // Mirrors ChatComposer's own visibility check so the message pane can
-  // reserve enough bottom space to keep the floating status tab from
-  // overlapping the last message.
   const hasActivityIndicator = Boolean(sessionActivity && pendingPermissionRequests.length === 0);
 
   const selectedProviderLabel =
@@ -442,10 +372,10 @@ function ChatInterface({
       : provider === 'codex'
         ? t('messageTypes.codex')
         : provider === 'opencode'
-            ? t('messageTypes.opencode', { defaultValue: 'OpenCode' })
-            : provider === 'antigravity'
-                ? t('messageTypes.antigravity', { defaultValue: 'Antigravity' })
-              : t('messageTypes.claude');
+          ? t('messageTypes.opencode', { defaultValue: 'OpenCode' })
+          : provider === 'antigravity'
+            ? t('messageTypes.antigravity', { defaultValue: 'Antigravity' })
+            : t('messageTypes.claude');
 
   if (!selectedProject) {
     return (
@@ -462,175 +392,163 @@ function ChatInterface({
     );
   }
 
-
   return (
     <PermissionContext.Provider value={permissionContextValue}>
       <div className="relative flex h-full min-h-0 min-w-0">
-      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-        <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
-          <TranscriptSessionContext.Provider value={transcriptSessionValue}>
-            <ChatMessagesPane
-              scrollContainerRef={scrollContainerRef}
-              // Not redundant with the `scroll` listener. A first page is 20 rows,
-              // tool results fold into their calls, and the "load earlier" link is
-              // hidden while more pages exist — so a short transcript is often not
-              // scrollable at all and never emits `scroll`. Wheel and touch are
-              // then the only way to reach the top pager or the "load all" overlay.
-              onWheel={handleScroll}
-              onTouchMove={handleScroll}
-              isLoadingSessionMessages={isLoadingSessionMessages}
-              isProcessing={isProcessing}
-              hasActivityIndicator={hasActivityIndicator}
-              chatMessages={chatMessages}
-              selectedSession={selectedSession}
-              currentSessionId={currentSessionId}
-              provider={provider}
-              setProvider={setProvider}
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+          <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
+            <TranscriptSessionContext.Provider value={transcriptSessionValue}>
+              <MessagesTimeline
+                ref={timelineRef}
+                sessionKey={selectedSession?.id || currentSessionId || `draft:${selectedProject.projectId}`}
+                items={timelineItems}
+                isLoading={isLoadingSession}
+                isLoadingMore={isLoadingMore}
+                hasMore={hasMore}
+                isProcessing={isProcessing}
+                hasActivityIndicator={hasActivityIndicator}
+                isUserScrolledUp={isUserScrolledUp}
+                onScrolledUpChange={setIsUserScrolledUp}
+                onLoadOlder={loadOlder}
+                selectedSession={selectedSession}
+                currentSessionId={currentSessionId}
+                provider={provider}
+                setProvider={setProvider}
+                textareaRef={textareaRef}
+                providerModels={providerModels}
+                setProviderModel={setStoredProviderModel}
+                providerModelCatalog={providerModelCatalog}
+                providerModelActions={providerModelActions}
+                providerModelsLoading={providerModelsLoading}
+                tasksEnabled={tasksEnabled}
+                isTaskMasterInstalled={isTaskMasterInstalled}
+                onShowAllTasks={onShowAllTasks}
+                setInput={setInput}
+                backgroundTasks={sessionActivity?.tasks}
+                onOpenTask={openTaskProgress}
+                sendMessage={sendMessage}
+                onRevealItem={revealItem}
+                onLoadFullTranscript={loadFullTranscript}
+                createDiff={createDiff}
+                onFileOpen={onFileOpen}
+                showRawParameters={showRawParameters}
+                showThinking={showThinking}
+                selectedProject={selectedProject}
+                onEditItem={supportsMessageEditing && !isProcessing ? beginEditMessage : undefined}
+                onForkFromItem={supportsSessionForking && provider !== 'antigravity' ? handleForkFromItem : undefined}
+                highlightedItemId={highlightedItemId}
+                hasSearchTarget={hasSearchTarget}
+              />
+            </TranscriptSessionContext.Provider>
+          </MarkdownWorkspaceContext.Provider>
+
+          <div className="relative flex-shrink-0">
+            {isUserScrolledUp && timelineItems.length > 0 && (
+              <div className="pointer-events-none absolute -top-11 left-0 right-0 z-20 flex justify-center">
+                <button
+                  type="button"
+                  onClick={scrollToBottomAndReset}
+                  aria-label={t('input.scrollToBottom', { defaultValue: 'Scroll to bottom' })}
+                  className="pointer-events-auto flex h-8 min-w-8 items-center justify-center gap-1 rounded-full border border-border/50 bg-card px-2 text-muted-foreground shadow-sm transition-all duration-200 hover:bg-accent hover:text-foreground"
+                  title={t('input.scrollToBottom', { defaultValue: 'Scroll to bottom' })}
+                >
+                  <ArrowDownIcon className="h-4 w-4" aria-hidden />
+                  {hasUnreadUpdates && <span className="text-xs">{t('input.newMessages', { defaultValue: 'New messages' })}</span>}
+                </button>
+              </div>
+            )}
+
+            <SessionExecutionNotice sessionId={currentSessionId || selectedSession?.id} target="chat" />
+            <ChatComposer
+              pendingPermissionRequests={pendingPermissionRequests}
+              handlePermissionDecision={handlePermissionDecision}
+              handleGrantToolPermission={handleGrantToolPermission}
+              activity={sessionActivity}
+              isLoading={isProcessing}
+              onAbortSession={handleAbortSession}
+              permissionMode={permissionMode}
+              availablePermissionModes={availablePermissionModes}
+              onSelectPermissionMode={selectPermissionMode}
+              providerLabel={selectedProviderLabel}
+              effort={currentProviderEffort}
+              availableEffortOptions={currentProviderEffortOptions}
+              onSelectEffort={handleSelectComposerEffort}
+              model={currentProviderModel}
+              availableModelOptions={currentProviderModelOptions}
+              onSelectModel={handleSelectComposerModel}
+              modelsLoading={providerModelsLoading}
+              modelDiscovery={providerModelCatalog[provider]?.DISCOVERY}
+              onRefreshModels={refreshCurrentModels}
+              tokenBudget={tokenBudget}
+              onShowTokenUsage={showCostModal}
+              isEditingSentMessage={Boolean(editingAnchorId)}
+              onCancelEditMessage={cancelEditMessage}
+              scheduledMessages={scheduledMessages}
+              onScheduleMessage={handleScheduleMessage}
+              onCancelScheduledMessage={cancelScheduledMessage}
+              hasInput={Boolean(input.trim())}
+              onClearInput={handleClearInput}
+              onSubmit={handleSubmit}
+              onSteer={canSteer ? handleSteer : undefined}
+              isSteering={isSteering}
+              isSending={isSending}
+              isDragActive={isDragActive}
+              queuedDraft={queuedDraft}
+              nativeQueuedMessages={nativeQueuedMessages}
+              nativeQueueBusyId={nativeQueueBusyId}
+              onChangeNativeQueuedMessage={changeNativeQueuedMessage}
+              onEditQueuedDraft={editQueuedDraft}
+              onDeleteQueuedDraft={deleteQueuedDraft}
+              attachedFiles={attachedFiles}
+              onRemoveAttachment={removeAttachment}
+              attachmentUploadStates={attachmentUploadStates}
+              onRetryAttachmentUpload={retryAttachmentUpload}
+              fileErrors={fileErrors}
+              showFileDropdown={showFileDropdown}
+              filteredFiles={filteredFiles}
+              selectedFileIndex={selectedFileIndex}
+              onSelectFile={selectFile}
+              filteredCommands={filteredCommands}
+              selectedCommandIndex={selectedCommandIndex}
+              onCommandSelect={handleCommandSelect}
+              onCloseCommandMenu={resetCommandMenuState}
+              isCommandMenuOpen={showCommandMenu}
+              frequentCommands={commandQuery ? [] : frequentCommands}
+              getRootProps={getRootProps as (...args: unknown[]) => Record<string, unknown>}
+              getInputProps={getInputProps as (...args: unknown[]) => Record<string, unknown>}
+              openAttachmentPicker={openAttachmentPicker}
+              projectId={selectedProject.projectId}
+              attachmentScope={selectedSession?.id ?? currentSessionId ?? selectedProject.projectId}
+              onAttachProjectSecret={attachProjectSecret}
+              inputHighlightRef={inputHighlightRef}
+              renderInputWithMentions={renderInputWithMentions}
               textareaRef={textareaRef}
-              providerModels={providerModels}
-              setProviderModel={setStoredProviderModel}
-              providerModelCatalog={providerModelCatalog}
-              providerModelActions={providerModelActions}
-              providerModelsLoading={providerModelsLoading}
-              tasksEnabled={tasksEnabled}
-              isTaskMasterInstalled={isTaskMasterInstalled}
-              onShowAllTasks={onShowAllTasks}
-              setInput={setInput}
-              isLoadingMoreMessages={isLoadingMoreMessages}
-              hasMoreMessages={hasMoreMessages}
-              totalMessages={totalMessages}
-              sessionMessagesCount={chatMessages.length}
-              visibleMessages={visibleMessages}
-              loadEarlierMessages={loadEarlierMessages}
-              historyStartRef={historyStartRef}
-              revealMessage={revealMessage}
-              backgroundTasks={sessionActivity?.tasks}
-              onOpenTask={openTaskProgress}
-              sendMessage={sendMessage}
-              loadAllMessages={loadAllMessages}
-              allMessagesLoaded={allMessagesLoaded}
-              isLoadingAllMessages={isLoadingAllMessages}
-              loadAllJustFinished={loadAllJustFinished}
-              showLoadAllOverlay={showLoadAllOverlay}
-              createDiff={createDiff}
-              onFileOpen={onFileOpen}
-              onShowSettings={onShowSettings}
-              onGrantToolPermission={handleGrantToolPermission}
-              showRawParameters={showRawParameters}
-              showThinking={showThinking}
-              selectedProject={selectedProject}
-              // Editing replaces the turn and everything after it, so it is only
-              // offered when the session is idle — a half-truncated transcript with
-              // a live stream writing into it is not recoverable.
-              onEditMessage={supportsMessageEditing && !isProcessing ? beginEditMessage : undefined}
-              // Mid-transcript message forking is only exposed for providers with native
-              // cut-point forks (Claude, Codex); Antigravity forks whole sessions from the sidebar.
-              onForkFromMessage={supportsSessionForking && provider !== 'antigravity' ? handleForkFromMessage : undefined}
-              onLoadFullTranscript={loadFullTranscript}
+              input={input}
+              onVoiceTranscript={handleVoiceTranscript}
+              onInputChange={handleInputChange}
+              onTextareaClick={handleTextareaClick}
+              onTextareaKeyDown={handleKeyDown}
+              onTextareaPaste={handlePaste}
+              onTextareaScrollSync={syncInputOverlayScroll}
+              onTextareaInput={handleTextareaInput}
+              isInputFocused={isInputFocused}
+              onInputFocusChange={handleInputFocusChange}
+              placeholder={t('input.placeholder', { provider: selectedProviderLabel })}
+              isTextareaExpanded={isTextareaExpanded}
+              sendByCtrlEnter={sendByCtrlEnter}
             />
-          </TranscriptSessionContext.Provider>
-        </MarkdownWorkspaceContext.Provider>
-
-        <div className="relative flex-shrink-0">
-          {isUserScrolledUp && chatMessages.length > 0 && (
-            <div className="pointer-events-none absolute -top-11 left-0 right-0 z-20 flex justify-center">
-              <button
-                type="button"
-                onClick={scrollToBottomAndReset}
-                aria-label={t('input.scrollToBottom', { defaultValue: 'Scroll to bottom' })}
-                className="pointer-events-auto flex h-8 min-w-8 items-center justify-center gap-1 px-2 rounded-full border border-border/50 bg-card text-muted-foreground shadow-sm transition-all duration-200 hover:bg-accent hover:text-foreground"
-                title={t('input.scrollToBottom', { defaultValue: 'Scroll to bottom' })}
-              >
-                <ArrowDownIcon className="h-4 w-4" aria-hidden />
-                {hasUnreadUpdates && <span className="text-xs">{t('input.newMessages', { defaultValue: 'New messages' })}</span>}
-              </button>
-            </div>
-          )}
-
-          <SessionExecutionNotice sessionId={currentSessionId || selectedSession?.id} target="chat" />
-          <ChatComposer
-          pendingPermissionRequests={pendingPermissionRequests}
-          handlePermissionDecision={handlePermissionDecision}
-          handleGrantToolPermission={handleGrantToolPermission}
-          activity={sessionActivity}
-          isLoading={isProcessing}
-          onAbortSession={handleAbortSession}
-          permissionMode={permissionMode}
-          availablePermissionModes={availablePermissionModes}
-          onSelectPermissionMode={selectPermissionMode}
-          providerLabel={selectedProviderLabel}
-          effort={currentProviderEffort}
-          availableEffortOptions={currentProviderEffortOptions}
-          onSelectEffort={handleSelectComposerEffort}
-          model={currentProviderModel}
-          availableModelOptions={currentProviderModelOptions}
-          onSelectModel={handleSelectComposerModel}
-          modelsLoading={providerModelsLoading}
-          modelDiscovery={providerModelCatalog[provider]?.DISCOVERY}
-          onRefreshModels={refreshCurrentModels}
-          tokenBudget={tokenBudget}
-          onShowTokenUsage={showCostModal}
-          isEditingSentMessage={Boolean(editingAnchorId)}
-          onCancelEditMessage={cancelEditMessage}
-          scheduledMessages={scheduledMessages}
-          onScheduleMessage={handleScheduleMessage}
-          onCancelScheduledMessage={cancelScheduledMessage}
-          hasInput={Boolean(input.trim())}
-          onClearInput={handleClearInput}
-          onSubmit={handleSubmit}
-          onSteer={canSteer ? handleSteer : undefined}
-          isSteering={isSteering}
-          isSending={isSending}
-          isDragActive={isDragActive}
-          queuedDraft={queuedDraft}
-          nativeQueuedMessages={nativeQueuedMessages}
-          nativeQueueBusyId={nativeQueueBusyId}
-          onChangeNativeQueuedMessage={changeNativeQueuedMessage}
-          onEditQueuedDraft={editQueuedDraft}
-          onDeleteQueuedDraft={deleteQueuedDraft}
-          attachedFiles={attachedFiles}
-          onRemoveAttachment={removeAttachment}
-          attachmentUploadStates={attachmentUploadStates}
-          onRetryAttachmentUpload={retryAttachmentUpload}
-          fileErrors={fileErrors}
-          showFileDropdown={showFileDropdown}
-          filteredFiles={filteredFiles}
-          selectedFileIndex={selectedFileIndex}
-          onSelectFile={selectFile}
-          filteredCommands={filteredCommands}
-          selectedCommandIndex={selectedCommandIndex}
-          onCommandSelect={handleCommandSelect}
-          onCloseCommandMenu={resetCommandMenuState}
-          isCommandMenuOpen={showCommandMenu}
-          frequentCommands={commandQuery ? [] : frequentCommands}
-          getRootProps={getRootProps as (...args: unknown[]) => Record<string, unknown>}
-          getInputProps={getInputProps as (...args: unknown[]) => Record<string, unknown>}
-          openAttachmentPicker={openAttachmentPicker}
-          projectId={selectedProject.projectId}
-          attachmentScope={selectedSession?.id ?? currentSessionId ?? selectedProject.projectId}
-          onAttachProjectSecret={attachProjectSecret}
-          inputHighlightRef={inputHighlightRef}
-          renderInputWithMentions={renderInputWithMentions}
-          textareaRef={textareaRef}
-          input={input}
-          onVoiceTranscript={handleVoiceTranscript}
-          onInputChange={handleInputChange}
-          onTextareaClick={handleTextareaClick}
-          onTextareaKeyDown={handleKeyDown}
-          onTextareaPaste={handlePaste}
-          onTextareaScrollSync={syncInputOverlayScroll}
-          onTextareaInput={handleTextareaInput}
-          isInputFocused={isInputFocused}
-          onInputFocusChange={handleInputFocusChange}
-          placeholder={t('input.placeholder', { provider: selectedProviderLabel })}
-          isTextareaExpanded={isTextareaExpanded}
-          sendByCtrlEnter={sendByCtrlEnter}
-        />
+          </div>
         </div>
-      </div>
 
-      {taskForCurrentSession && <TaskProgressPanel key={`${taskForCurrentSession.sessionId}:${taskForCurrentSession.toolUseId}`}
-        {...taskForCurrentSession} selectedProject={selectedProject} createDiff={createDiff} onClose={closeTask} />}
+        {taskForCurrentSession && (
+          <TaskProgressPanel
+            key={`${taskForCurrentSession.sessionId}:${taskForCurrentSession.toolUseId}`}
+            {...taskForCurrentSession}
+            selectedProject={selectedProject}
+            createDiff={createDiff}
+            onClose={closeTask}
+          />
+        )}
       </div>
       <CommandResultModal
         payload={commandModalPayload}

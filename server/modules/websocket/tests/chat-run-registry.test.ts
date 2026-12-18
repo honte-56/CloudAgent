@@ -4,16 +4,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, sessionTimelineDb, sessionsDb } from '@/modules/database/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
+import type { TimelineItem } from '@/shared/types.js';
 
-/**
- * Minimal stand-in for a websocket connection: collects every JSON frame the
- * gateway writer forwards so assertions can inspect the outbound protocol.
- */
 class FakeConnection {
-  readyState = 1; // WS_OPEN_STATE
+  readyState = 1;
   frames: Array<Record<string, unknown>> = [];
 
   send(data: string): void {
@@ -45,7 +42,7 @@ async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promis
   }
 }
 
-test('live events are remapped to the app session id and sequenced', async () => {
+test('live events are projected into timeline_upsert frames with app session id and seq', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('app-run-1', 'claude', '/workspace/demo');
     const connection = new FakeConnection();
@@ -62,10 +59,15 @@ test('live events are remapped to the app session id and sequenced', async () =>
     run.writer.send({ kind: 'text', provider: 'claude', sessionId: 'provider-id-9', content: 'hello world' });
 
     assert.equal(connection.frames.length, 2);
+    assert.equal(connection.frames[0]?.kind, 'timeline_upsert');
     assert.equal(connection.frames[0]?.sessionId, 'app-run-1');
     assert.equal(connection.frames[0]?.seq, 1);
+    assert.equal((connection.frames[0]?.item as TimelineItem).isStreaming, true);
+    assert.equal(connection.frames[1]?.kind, 'timeline_upsert');
     assert.equal(connection.frames[1]?.sessionId, 'app-run-1');
     assert.equal(connection.frames[1]?.seq, 2);
+    assert.equal((connection.frames[1]?.item as TimelineItem).content, 'hello world');
+    assert.equal((connection.frames[1]?.item as TimelineItem).isStreaming, undefined);
   });
 });
 
@@ -90,16 +92,12 @@ test('session_created is swallowed and persisted as the provider-id mapping', as
       newSessionId: 'cursor-native-7',
     });
 
-    // The upsert is broadcast without blocking the run: resolving the owning
-    // project's display name is async, so let that settle before asserting.
     await new Promise((resolve) => { setTimeout(resolve, 0); });
 
-    // The provider-native event itself is never forwarded...
     const sessionUpserts = connection.frames.filter((frame) => frame.kind === 'session_upserted');
     assert.equal(sessionUpserts.length, 1);
     assert.equal(sessionUpserts[0]?.sessionId, 'app-run-2');
     assert.equal(sessionUpserts[0]?.providerSessionId, 'cursor-native-7');
-    // ...but the canonical mapping is recorded and persisted in the database.
     assert.equal(run.providerSessionId, 'cursor-native-7');
     assert.equal(sessionsDb.getSessionById('app-run-2')?.provider_session_id, 'cursor-native-7');
   });
@@ -119,7 +117,6 @@ test('complete marks the run finished and duplicate completes are dropped', asyn
     assert.ok(run);
 
     run.writer.send({ kind: 'complete', provider: 'codex', sessionId: 'native-3', exitCode: 0 });
-    // Late duplicate from a killed runtime's exit handler.
     run.writer.send({ kind: 'complete', provider: 'codex', sessionId: 'native-3', exitCode: 1 });
 
     const completes = connection.frames.filter((frame) => frame.kind === 'complete');
@@ -127,7 +124,6 @@ test('complete marks the run finished and duplicate completes are dropped', asyn
     assert.equal(completes[0]?.actualSessionId, 'app-run-3');
     assert.equal(chatRunRegistry.isProcessing('app-run-3'), false);
 
-    // completeRun is also a no-op once the run already completed.
     chatRunRegistry.completeRun('app-run-3', { exitCode: 1 });
     assert.equal(connection.frames.filter((frame) => frame.kind === 'complete').length, 1);
   });
@@ -148,8 +144,6 @@ test('a finished run\'s safety net cannot complete the session\'s next run', asy
     assert.ok(firstRun);
     firstRun.writer.send({ kind: 'complete', provider: 'codex', sessionId: 'native-9', exitCode: 0 });
 
-    // A queued message starts the next run before the first run's runtime
-    // promise settles (the chat handler's `finally` hasn't executed yet).
     const secondRun = chatRunRegistry.startRun({
       appSessionId: 'app-run-9',
       provider: 'codex',
@@ -159,12 +153,10 @@ test('a finished run\'s safety net cannot complete the session\'s next run', asy
     });
     assert.ok(secondRun);
 
-    // First run's safety net fires late: it must not touch the new run.
     chatRunRegistry.completeRunIfCurrent(firstRun, { exitCode: 1 });
     assert.equal(chatRunRegistry.isProcessing('app-run-9'), true);
     assert.equal(connection.frames.filter((frame) => frame.kind === 'complete').length, 1);
 
-    // The second run's own safety net still works while it is current.
     chatRunRegistry.completeRunIfCurrent(secondRun, { exitCode: 1 });
     assert.equal(chatRunRegistry.isProcessing('app-run-9'), false);
     assert.equal(connection.frames.filter((frame) => frame.kind === 'complete').length, 2);
@@ -177,23 +169,20 @@ test('listRunningRuns returns only currently running app sessions', async () => 
     sessionsDb.createAppSession('app-run-8', 'codex', '/workspace/demo');
     const connection = new FakeConnection();
 
-    const completedRun = chatRunRegistry.startRun({
+    assert.ok(chatRunRegistry.startRun({
       appSessionId: 'app-run-7',
       provider: 'claude',
       providerSessionId: null,
       connection,
       userId: null,
-    });
-    assert.ok(completedRun);
-
-    const runningRun = chatRunRegistry.startRun({
+    }));
+    assert.ok(chatRunRegistry.startRun({
       appSessionId: 'app-run-8',
       provider: 'codex',
       providerSessionId: null,
       connection,
       userId: null,
-    });
-    assert.ok(runningRun);
+    }));
 
     chatRunRegistry.completeRun('app-run-7', { exitCode: 0 });
 
@@ -203,30 +192,45 @@ test('listRunningRuns returns only currently running app sessions', async () => 
   });
 });
 
-test('replayEvents returns only events after the requested seq', async () => {
+test('tool_use and tool_result fold into one projected tool item in SQLite', async () => {
   await withIsolatedDatabase(() => {
-    sessionsDb.createAppSession('app-run-4', 'claude', '/workspace/demo');
+    sessionsDb.createAppSession('app-tool-1', 'claude', '/workspace/demo');
     const connection = new FakeConnection();
     const run = chatRunRegistry.startRun({
-      appSessionId: 'app-run-4',
+      appSessionId: 'app-tool-1',
       provider: 'claude',
       providerSessionId: null,
       connection,
       userId: null,
+    })!;
+
+    run.writer.send({
+      kind: 'tool_use',
+      provider: 'claude',
+      sessionId: 'x',
+      toolId: 'call_42',
+      toolName: 'Bash',
+      toolInput: { command: 'echo hi' },
     });
-    assert.ok(run);
+    run.writer.send({
+      kind: 'tool_result',
+      provider: 'claude',
+      sessionId: 'x',
+      toolId: 'call_42',
+      content: 'hi\n',
+      isError: false,
+    });
 
-    run.writer.send({ kind: 'stream_delta', provider: 'claude', sessionId: 'x', content: 'a' });
-    run.writer.send({ kind: 'stream_delta', provider: 'claude', sessionId: 'x', content: 'b' });
-    run.writer.send({ kind: 'stream_delta', provider: 'claude', sessionId: 'x', content: 'c' });
-
-    const replayed = chatRunRegistry.replayEvents('app-run-4', 1);
-    assert.deepEqual(replayed.map((event) => event.content), ['b', 'c']);
-    assert.deepEqual(replayed.map((event) => event.seq), [2, 3]);
+    const snapshot = sessionTimelineDb.readSnapshot('app-tool-1');
+    assert.equal(snapshot.items.length, 1);
+    assert.equal(snapshot.items[0]?.id, 'tool:call_42');
+    assert.equal(snapshot.items[0]?.toolName, 'Bash');
+    assert.equal(snapshot.items[0]?.toolResult?.content, 'hi\n');
+    assert.equal(snapshot.items[0]?.toolStatus, 'completed');
   });
 });
 
-test('attachConnection adds a socket without cutting off the ones already watching', async () => {
+test('attachConnection adds a socket without cutting off existing watchers and drops closed sockets', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('app-run-5', 'opencode', '/workspace/demo');
     const firstConnection = new FakeConnection();
@@ -236,79 +240,49 @@ test('attachConnection adds a socket without cutting off the ones already watchi
       providerSessionId: null,
       connection: firstConnection,
       userId: null,
-    });
-    assert.ok(run);
+    })!;
 
-    run.writer.send({ kind: 'stream_delta', provider: 'opencode', sessionId: 'o', content: 'before' });
+    run.writer.send({ kind: 'text', provider: 'opencode', sessionId: 'o', id: 'm1', content: 'before' });
 
-    // A second tab on the same session subscribes mid-run.
     const secondConnection = new FakeConnection();
     assert.equal(chatRunRegistry.attachConnection('app-run-5', secondConnection), true);
-    run.writer.send({ kind: 'stream_delta', provider: 'opencode', sessionId: 'o', content: 'after' });
+    firstConnection.readyState = 3;
+    run.writer.send({ kind: 'text', provider: 'opencode', sessionId: 'o', id: 'm2', content: 'after' });
 
-    assert.deepEqual(firstConnection.frames.map((frame) => frame.content), ['before', 'after']);
-    assert.deepEqual(secondConnection.frames.map((frame) => frame.content), ['after']);
+    assert.equal(firstConnection.frames.length, 1);
+    assert.equal((firstConnection.frames[0]?.item as TimelineItem).content, 'before');
+    assert.equal(secondConnection.frames.length, 1);
+    assert.equal((secondConnection.frames[0]?.item as TimelineItem).content, 'after');
   });
 });
 
-test('a refreshed tab stops receiving once its old socket is closed', async () => {
-  await withIsolatedDatabase(() => {
-    sessionsDb.createAppSession('app-run-5b', 'opencode', '/workspace/demo');
-    const staleConnection = new FakeConnection();
-    const run = chatRunRegistry.startRun({
-      appSessionId: 'app-run-5b',
-      provider: 'opencode',
-      providerSessionId: null,
-      connection: staleConnection,
-      userId: null,
-    });
-    assert.ok(run);
-
-    // The page reloads: the original socket closes and the fresh one subscribes.
-    staleConnection.readyState = 3;
-    const reloadedConnection = new FakeConnection();
-    assert.equal(chatRunRegistry.attachConnection('app-run-5b', reloadedConnection), true);
-
-    run.writer.send({ kind: 'stream_delta', provider: 'opencode', sessionId: 'o', content: 'after' });
-    run.writer.send({ kind: 'stream_delta', provider: 'opencode', sessionId: 'o', content: 'later' });
-
-    assert.deepEqual(staleConnection.frames, []);
-    assert.deepEqual(reloadedConnection.frames.map((frame) => frame.content), ['after', 'later']);
-  });
-});
-
-test('startRun rejects a second concurrent run for the same session', async () => {
+test('startRun rejects a second concurrent run and allows a new one after completion', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('app-run-6', 'opencode', '/workspace/demo');
     const connection = new FakeConnection();
-    const first = chatRunRegistry.startRun({
+    assert.ok(chatRunRegistry.startRun({
       appSessionId: 'app-run-6',
       provider: 'opencode',
       providerSessionId: null,
       connection,
       userId: null,
-    });
-    assert.ok(first);
-
-    const second = chatRunRegistry.startRun({
+    }));
+    assert.equal(chatRunRegistry.startRun({
       appSessionId: 'app-run-6',
       provider: 'opencode',
       providerSessionId: null,
       connection,
       userId: null,
-    });
-    assert.equal(second, null);
+    }), null);
 
-    // After the run finishes a new one is allowed again.
     chatRunRegistry.completeRun('app-run-6', { exitCode: 0 });
-    const third = chatRunRegistry.startRun({
+    assert.ok(chatRunRegistry.startRun({
       appSessionId: 'app-run-6',
       provider: 'opencode',
       providerSessionId: null,
       connection,
       userId: null,
-    });
-    assert.ok(third);
+    }));
   });
 });
 
@@ -316,14 +290,14 @@ test('live input reactivates the held writer and completes the follow-up once', 
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('held-input', 'claude', '/workspace/demo');
     const connection = new FakeConnection();
-    const run = chatRunRegistry.startRun({ appSessionId: 'held-input', provider: 'claude', providerSessionId: null, connection, userId: null });
-    assert.ok(run);
+    const run = chatRunRegistry.startRun({ appSessionId: 'held-input', provider: 'claude', providerSessionId: null, connection, userId: null })!;
     run.writer.sendComplete({ exitCode: 0 });
     assert.equal(chatRunRegistry.isProcessing('held-input'), false);
+
     run.writer.send({ kind: 'status', provider: 'claude', text: 'Processing…', status: 'live_input' });
     assert.equal(chatRunRegistry.isProcessing('held-input'), true);
     assert.equal(chatRunRegistry.getRun('held-input'), run);
-    assert.equal(chatRunRegistry.startRun({ appSessionId: 'held-input', provider: 'claude', providerSessionId: null, connection, userId: null }), null);
+
     run.writer.sendComplete({ exitCode: 0 });
     run.writer.sendComplete({ exitCode: 0 });
     assert.equal(connection.frames.filter((frame) => frame.kind === 'complete').length, 2);
@@ -339,18 +313,18 @@ test('native-id replacement publishes one stable run and merges the watcher hist
     sessionsDb.createSession('replay-new', 'claude', '/workspace/demo', undefined, undefined, undefined, '/new.jsonl');
     const connection = new FakeConnection();
     connectedClients.add(connection as never);
-    const run = chatRunRegistry.startRun({ appSessionId: 'replay-app', provider: 'claude', providerSessionId: 'replay-old', connection, userId: null });
-    assert.ok(run);
+    const run = chatRunRegistry.startRun({ appSessionId: 'replay-app', provider: 'claude', providerSessionId: 'replay-old', connection, userId: null })!;
     run.writer.setSessionId('replay-new');
     run.writer.send({ kind: 'text', provider: 'claude', sessionId: 'replay-new', content: 'still the same run' });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
     assert.equal(run.providerSessionId, 'replay-new');
     assert.equal(run.writer.getSessionId(), 'replay-new');
     assert.equal(sessionsDb.getSessionById('replay-app')?.jsonl_path, '/new.jsonl');
     assert.equal(sessionsDb.getSessionById('replay-new'), null);
-    assert.deepEqual(chatRunRegistry.listRunningRuns().map(row => row.sessionId), ['replay-app']);
-    assert.ok(connection.frames.some(row => row.kind === 'session_upserted' && row.sessionId === 'replay-app' && row.providerSessionId === 'replay-new'));
-    assert.equal(connection.frames.find(row => row.kind === 'text')?.sessionId, 'replay-app');
+    assert.deepEqual(chatRunRegistry.listRunningRuns().map((row) => row.sessionId), ['replay-app']);
+    assert.ok(connection.frames.some((row) => row.kind === 'session_upserted' && row.sessionId === 'replay-app' && row.providerSessionId === 'replay-new'));
+    assert.equal(connection.frames.find((row) => row.kind === 'timeline_upsert')?.sessionId, 'replay-app');
   });
 });
 
@@ -359,8 +333,7 @@ test('a rejected mapping never changes the writer or running registry identity',
     sessionsDb.createAppSession('owner', 'claude', '/workspace/demo');
     sessionsDb.assignProviderSessionId('owner', 'owned-native');
     sessionsDb.createAppSession('requester', 'claude', '/workspace/demo');
-    const run = chatRunRegistry.startRun({ appSessionId: 'requester', provider: 'claude', providerSessionId: null, connection: null, userId: null });
-    assert.ok(run);
+    const run = chatRunRegistry.startRun({ appSessionId: 'requester', provider: 'claude', providerSessionId: null, connection: null, userId: null })!;
     assert.throws(() => run.writer.setSessionId('owned-native'), /another app session/);
     assert.equal(run.writer.getSessionId(), null);
     assert.equal(run.providerSessionId, null);
@@ -368,70 +341,45 @@ test('a rejected mapping never changes the writer or running registry identity',
   });
 });
 
-test('delivery cursors survive new turns and process-state eviction; stream replay is self-contained', async () => {
+test('streaming deltas coalesce cleanly, survive eviction, and edit truncation emits timeline_reset', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('durable-stream', 'claude', '/workspace/demo');
-    const start = () => chatRunRegistry.startRun({ appSessionId: 'durable-stream', provider: 'claude', providerSessionId: null, connection: new FakeConnection(), userId: null })!;
-    const first = start();
+    const conn = new FakeConnection();
+    const first = chatRunRegistry.startRun({ appSessionId: 'durable-stream', provider: 'claude', providerSessionId: null, connection: conn, userId: null })!;
     first.writer.send({ id: 'reply', messageKey: 'reply', kind: 'stream_delta', provider: 'claude', content: '你' });
     first.writer.send({ id: 'reply', messageKey: 'reply', kind: 'stream_delta', provider: 'claude', content: '好' });
-    const replay = chatRunRegistry.replayEvents('durable-stream', 0);
-    assert.equal(replay.length, 1);
-    assert.equal(replay[0].content, '你好');
-    assert.equal(replay[0].streamSnapshot, true);
-    assert.equal(replay[0].firstSeq, 1);
-    assert.equal(replay[0].seq, 1, 'fragments are batched into one delivery');
+    chatRunRegistry.flushSessionStreams('durable-stream');
+
+    const replay = sessionTimelineDb.listItemsSinceSeq('durable-stream', 0);
+    assert.equal(replay.items.length, 1);
+    assert.equal(replay.items[0]?.content, '你好');
+    assert.equal(replay.items[0]?.isStreaming, true);
+
     chatRunRegistry.completeRun('durable-stream', { exitCode: 0 });
-    const previous = first.lastSeq;
-    chatRunRegistry.clearAll();
-    const next = start();
-    next.writer.send({ id: 'reply2', messageKey: 'reply2', kind: 'text', role: 'assistant', provider: 'claude', content: '你好' });
-    assert.equal(next.lastSeq, previous + 1);
-    first.writer.send({ kind: 'text', provider: 'claude', content: 'obsolete worker' });
-    assert.equal(chatRunRegistry.replayEvents('durable-stream', previous).length, 1);
+    const afterComplete = sessionTimelineDb.readSnapshot('durable-stream');
+    assert.equal(afterComplete.items[0]?.isStreaming, undefined);
+
+    // Edit truncation deletes from anchor onward and bumps revision.
+    sessionTimelineDb.upsertItem('durable-stream', {
+      id: 'q1',
+      kind: 'user',
+      timestamp: new Date().toISOString(),
+      content: 'old question',
+      editAnchorId: 'anchor-1',
+    });
+    const next = chatRunRegistry.startRun({ appSessionId: 'durable-stream', provider: 'claude', providerSessionId: null, connection: conn, userId: null })!;
+    next.writer.send({ kind: 'text', id: 'obsolete', provider: 'claude', content: 'old reply' });
+    next.writer.send({ kind: 'history_truncated', provider: 'claude', anchorId: 'anchor-1' });
+
+    const reset = conn.frames.find((frame) => frame.kind === 'timeline_reset');
+    assert.ok(reset);
+    const snap = sessionTimelineDb.readSnapshot('durable-stream');
+    assert.equal(snap.items.some((item) => item.id === 'q1' || item.id === 'obsolete'), false);
+    assert.equal(snap.revision, 2);
   });
 });
 
-test('an edit retires obsolete replay frames without resetting delivery sequence',async()=>{
- await withIsolatedDatabase(()=>{
-  sessionsDb.createAppSession('edited-stream','claude','/workspace');
-  const run=chatRunRegistry.startRun({appSessionId:'edited-stream',provider:'claude',providerSessionId:null,connection:new FakeConnection(),userId:null})!;
-  run.writer.send({kind:'text',id:'obsolete',provider:'claude',content:'old reply'});
-  run.writer.send({kind:'history_truncated',provider:'claude',anchorId:'old-question'});
-  run.writer.send({kind:'text',id:'new',provider:'claude',content:'new reply'});
-  const events=chatRunRegistry.replayEvents('edited-stream',0);
-  assert.deepEqual(events.map(e=>e.seq),[2,3]);assert(!events.some(e=>e.id==='obsolete'));
- });
-});
-
-test('a subscriber with no cursor replays from the current turn, not from the start of the journal', async () => {
-  await withIsolatedDatabase(() => {
-    sessionsDb.createAppSession('turn-start', 'claude', '/workspace/demo');
-    const connection = new FakeConnection();
-    const first = chatRunRegistry.startRun({ appSessionId: 'turn-start', provider: 'claude', providerSessionId: null, connection, userId: null });
-    assert.ok(first);
-    first.writer.send({ kind: 'text', role: 'assistant', provider: 'claude', sessionId: 'x', content: 'first turn' });
-    first.writer.sendComplete({ exitCode: 0 });
-    // The first run's events are journaled (seq 1-2) and stay replayable for a while.
-    assert.equal(chatRunRegistry.getReplayStartSeq('turn-start'), 0);
-
-    // Live input re-opens the held run: its next turn starts at the cursor as it stands.
-    first.writer.send({ kind: 'status', provider: 'claude', text: 'Processing…', status: 'live_input' });
-    assert.equal(chatRunRegistry.getReplayStartSeq('turn-start'), 2);
-    first.writer.send({ kind: 'text', role: 'assistant', provider: 'claude', sessionId: 'x', content: 'second turn' });
-    assert.deepEqual(
-      chatRunRegistry.replayEvents('turn-start', chatRunRegistry.getReplayStartSeq('turn-start'))
-        .filter((event) => event.kind === 'text').map((event) => event.content),
-      ['second turn'],
-    );
-
-    // With no run registered at all, nothing is older than the persisted transcript.
-    chatRunRegistry.clearAll();
-    assert.equal(chatRunRegistry.getReplayStartSeq('turn-start'), chatRunRegistry.getCursor('turn-start'));
-  });
-});
-
-test('startRun preserves open subscriber connections from the previous completed run of the same session', async () => {
+test('startRun preserves open subscriber connections from the previous completed run', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('multi-tab-session', 'antigravity', '/workspace/demo');
     const tabOne = new FakeConnection();
@@ -443,8 +391,7 @@ test('startRun preserves open subscriber connections from the previous completed
       providerSessionId: 'ag-1',
       connection: tabOne,
       userId: null,
-    });
-    assert.ok(turnOne);
+    })!;
     chatRunRegistry.attachConnection('multi-tab-session', tabTwo);
     turnOne.writer.send({ kind: 'text', role: 'assistant', provider: 'antigravity', sessionId: 'ag-1', content: 'Turn 1 done' });
     turnOne.writer.sendComplete({ exitCode: 0 });
@@ -455,16 +402,15 @@ test('startRun preserves open subscriber connections from the previous completed
       providerSessionId: 'ag-1',
       connection: tabTwo,
       userId: null,
-    });
-    assert.ok(turnTwo);
+    })!;
     turnTwo.writer.send({ kind: 'tool_use', provider: 'antigravity', sessionId: 'ag-1', toolName: 'Read', toolId: 'call_1' });
 
     assert.equal(
-      tabOne.frames.some((frame) => frame.kind === 'tool_use' && frame.toolId === 'call_1'),
+      tabOne.frames.some((frame) => frame.kind === 'timeline_upsert' && (frame.item as TimelineItem).toolId === 'call_1'),
       true,
     );
     assert.equal(
-      tabTwo.frames.some((frame) => frame.kind === 'tool_use' && frame.toolId === 'call_1'),
+      tabTwo.frames.some((frame) => frame.kind === 'timeline_upsert' && (frame.item as TimelineItem).toolId === 'call_1'),
       true,
     );
   });

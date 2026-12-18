@@ -4,50 +4,46 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
 import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransforms';
-import type { ChatMessage, ToolGroupItem } from '@/shared/types';
+import type { TimelineItem, TimelineToolGroupRow } from '@/shared/types';
 
 const createDiff = createCachedDiffCalculator();
 
-// `normalizedToChatMessages` serializes tool arguments, so every renderer in
-// the app receives a JSON string here — never the object literal it is easier
-// to write in a test. Building these through one helper keeps the fixtures
-// honest: an earlier version of this file passed objects, and the group total
-// silently rendered nothing in the real app while the test passed.
 const serializeToolInput = (toolInput: Record<string, unknown>) =>
   JSON.stringify(toolInput, null, 2);
 
-// A run of consecutive same-tool calls collapses into one row showing `x4` and
-// a filename. Without a total, the collapsed row says nothing about how large
-// the batch of edits actually is.
 describe('diff stats on a collapsed tool group', () => {
-  const editMessage = (oldString: string, newString: string): ChatMessage => ({
-    type: 'assistant',
+  const editItem = (id: string, position: number, oldString: string, newString: string): TimelineItem => ({
+    id,
+    position,
+    kind: 'tool',
     content: '',
-    timestamp: new Date('2026-08-23T00:00:00.000Z'),
-    isToolUse: true,
+    timestamp: '2026-08-23T00:00:00.000Z',
     toolName: 'Edit',
     toolInput: serializeToolInput({
       file_path: '/tmp/demo/a.js',
       old_string: oldString,
       new_string: newString,
     }),
-  } as unknown as ChatMessage);
+  });
 
-  const renderGroup = (toolName: string, messages: ChatMessage[]) => {
-    const group = {
-      _isGroup: true,
+  const renderGroup = (toolName: string, items: TimelineItem[]) => {
+    const group: TimelineToolGroupRow = {
+      kind: 'tool_group',
+      id: `group:${items[0]?.id ?? 'empty'}`,
       toolName,
-      messages,
-      timestamp: messages[0].timestamp,
+      toolNames: [toolName],
+      toolCount: items.length,
+      thinkingCount: 0,
+      items,
+      timestamp: items[0].timestamp,
       preview: 'a.js',
-    } as ToolGroupItem;
+    };
 
     return renderToStaticMarkup(
       React.createElement(ToolGroupContainer, {
         group,
-        prevMessage: null,
+        prevItem: null,
         createDiff,
-        getMessageKey: (message: ChatMessage) => String(message.timestamp),
         provider: 'claude' as const,
       }),
     );
@@ -55,67 +51,71 @@ describe('diff stats on a collapsed tool group', () => {
 
   it('totals the added and removed lines across the group', () => {
     const markup = renderGroup('Edit', [
-      editMessage('a\nb', 'a\nB'),
-      editMessage('one\ntwo\nthree', 'one\ntwo\nthree\nfour\nfive'),
+      editItem('e1', 1, 'a\nb', 'a\nB'),
+      editItem('e2', 2, 'one\ntwo\nthree', 'one\ntwo\nthree\nfour\nfive'),
     ]);
 
     expect(markup).toContain('3 lines added, 1 removed');
   });
 
   it('leaves a group of non-diff tools without a total', () => {
-    const readMessage = {
-      type: 'assistant',
+    const readItem = (id: string, position: number): TimelineItem => ({
+      id,
+      position,
+      kind: 'tool',
       content: '',
-      timestamp: new Date('2026-08-23T00:00:00.000Z'),
-      isToolUse: true,
+      timestamp: '2026-08-23T00:00:00.000Z',
       toolName: 'Read',
       toolInput: serializeToolInput({ file_path: '/tmp/demo/a.js' }),
-    } as unknown as ChatMessage;
+    });
 
-    expect(renderGroup('Read', [readMessage, readMessage])).not.toContain('lines added');
+    expect(renderGroup('Read', [readItem('r1', 1), readItem('r2', 2)])).not.toContain('lines added');
   });
 
   it('renders a mixed tool breakdown label and tool-only count badge when exploration tools interleave with reasoning', () => {
-    const group: ToolGroupItem = {
-      _isGroup: true,
+    const group: TimelineToolGroupRow = {
+      kind: 'tool_group',
+      id: 'group:mixed-1',
       toolName: 'Read',
       toolNames: ['Read', 'Bash'],
       toolCount: 2,
       thinkingCount: 1,
-      messages: [
+      items: [
         {
-          type: 'assistant',
+          id: 'th-1',
+          position: 1,
+          kind: 'thinking',
           content: 'checking files',
-          timestamp: new Date('2026-08-23T00:00:00.000Z'),
-          isThinking: true,
-        } as unknown as ChatMessage,
+          timestamp: '2026-08-23T00:00:00.000Z',
+        },
         {
-          type: 'assistant',
+          id: 't-1',
+          position: 2,
+          kind: 'tool',
           content: '',
-          timestamp: new Date('2026-08-23T00:00:01.000Z'),
-          isToolUse: true,
+          timestamp: '2026-08-23T00:00:01.000Z',
           toolName: 'Read',
           toolInput: serializeToolInput({ file_path: '/tmp/demo/a.js' }),
-        } as unknown as ChatMessage,
+        },
         {
-          type: 'assistant',
+          id: 't-2',
+          position: 3,
+          kind: 'tool',
           content: '',
-          timestamp: new Date('2026-08-23T00:00:02.000Z'),
-          isToolUse: true,
+          timestamp: '2026-08-23T00:00:02.000Z',
           toolName: 'Bash',
           toolInput: serializeToolInput({ command: 'git grep demo' }),
-        } as unknown as ChatMessage,
+        },
       ],
-      timestamp: new Date('2026-08-23T00:00:00.000Z') as unknown as ChatMessage['timestamp'],
+      timestamp: '2026-08-23T00:00:00.000Z',
       preview: '/tmp/demo/a.js, git grep demo',
     };
 
     const markup = renderToStaticMarkup(
       React.createElement(ToolGroupContainer, {
         group,
-        prevMessage: null,
+        prevItem: null,
         createDiff,
-        getMessageKey: (message: ChatMessage) => String(message.timestamp),
         provider: 'antigravity' as const,
       }),
     );
@@ -126,36 +126,37 @@ describe('diff stats on a collapsed tool group', () => {
   });
 
   it('totals added and removed lines across a mixed Edit and Write group', () => {
-    const group: ToolGroupItem = {
-      _isGroup: true,
+    const group: TimelineToolGroupRow = {
+      kind: 'tool_group',
+      id: 'group:edit-write',
       toolName: 'Edit',
       toolNames: ['Edit', 'Write'],
       toolCount: 2,
       thinkingCount: 0,
-      messages: [
-        editMessage('a\nb', 'a\nB'),
+      items: [
+        editItem('e1', 1, 'a\nb', 'a\nB'),
         {
-          type: 'assistant',
+          id: 'w1',
+          position: 2,
+          kind: 'tool',
           content: '',
-          timestamp: new Date('2026-08-23T00:00:01.000Z'),
-          isToolUse: true,
+          timestamp: '2026-08-23T00:00:01.000Z',
           toolName: 'Write',
           toolInput: serializeToolInput({
             file_path: '/tmp/demo/b.js',
             content: 'line1\nline2\nline3',
           }),
-        } as unknown as ChatMessage,
+        },
       ],
-      timestamp: new Date('2026-08-23T00:00:00.000Z') as unknown as ChatMessage['timestamp'],
+      timestamp: '2026-08-23T00:00:00.000Z',
       preview: 'a.js, b.js',
     };
 
     const markup = renderToStaticMarkup(
       React.createElement(ToolGroupContainer, {
         group,
-        prevMessage: null,
+        prevItem: null,
         createDiff,
-        getMessageKey: (message: ChatMessage) => `${String(message.toolName)}-${String(message.timestamp)}`,
         provider: 'antigravity' as const,
       }),
     );

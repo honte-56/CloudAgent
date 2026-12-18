@@ -5,7 +5,7 @@ import { test } from 'vitest';
 
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
-import type { ChatMessage, DiffLine } from '@/shared/types';
+import type { DiffLine, TimelineItem } from '@/shared/types';
 
 /**
  * MessageComponent used to render <StreamingMarkdown> while a reply was
@@ -21,8 +21,10 @@ import type { ChatMessage, DiffLine } from '@/shared/types';
 
 const CONTENT = 'First paragraph.\n\nSecond paragraph.\n';
 
-const assistantMessage = (isStreaming: boolean): ChatMessage => ({
-  type: 'assistant',
+const assistantMessage = (isStreaming: boolean): TimelineItem => ({
+  id: 'assistant-1',
+  position: 1,
+  kind: 'assistant',
   content: CONTENT,
   timestamp: '2026-08-21T10:00:00.000Z',
   isStreaming,
@@ -35,8 +37,8 @@ const createDiff = (): DiffLine[] => [];
 const renderMessage = (isStreaming: boolean) => (
   <UiPreferencesProvider>
     <MessageComponent
-      message={assistantMessage(isStreaming)}
-      prevMessage={null}
+      item={assistantMessage(isStreaming)}
+      prevItem={null}
       createDiff={createDiff}
       provider="claude"
     />

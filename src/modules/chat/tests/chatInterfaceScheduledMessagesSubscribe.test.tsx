@@ -52,18 +52,18 @@ vi.mock('@/modules/chat/hooks/useChatProviderState', () => ({
 }));
 vi.mock('@/modules/chat/hooks/useChatSessionState', () => ({
   useChatSessionState: () => ({
-    chatMessages: [],
+    timelineItems: [],
     currentSessionId: harness.sessionId,
     setCurrentSessionId: () => {},
-    requestLatestMessages: async () => {},
+    syncAfterReconnect: () => {},
   }),
 }));
 vi.mock('@/modules/chat/hooks/useChatRealtimeHandlers', () => ({ useChatRealtimeHandlers: () => {} }));
 vi.mock('@/modules/chat/hooks/useChatComposerState', () => ({
   useChatComposerState: () => ({ input: '', setInput: () => {}, textareaRef: { current: null } }),
 }));
-vi.mock('@/modules/chat/hooks/useSessionStore', () => ({ useSessionStore: () => ({}) }));
-vi.mock('@/modules/chat/transcript/ChatMessagesPane', () => ({ default: () => null }));
+vi.mock('@/modules/chat/hooks/useTimelineStore', () => ({ useTimelineStore: () => ({}) }));
+vi.mock('@/modules/chat/transcript/MessagesTimeline', () => ({ MessagesTimeline: () => null }));
 vi.mock('@/modules/chat/composer/ChatComposer', () => ({ default: () => null }));
 vi.mock('@/modules/chat/modals/CommandResultModal', () => ({ default: () => null }));
 

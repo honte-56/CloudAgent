@@ -62,7 +62,7 @@ const renderComposer = () => {
       sendMessage: (message) => { sent.push(message as { type: string; content?: string }); },
       onSessionEstablished: () => undefined,
       scrollToBottom: () => undefined,
-      addMessage: () => undefined,
+      addLocalItem: () => undefined,
       setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
     }));

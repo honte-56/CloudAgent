@@ -188,12 +188,11 @@ test('every subscribed client is told to drop the superseded turns', async () =>
     }));
     await settle();
 
-    const truncation = socket.frames.find((frame) => frame.kind === 'history_truncated');
-    assert.ok(truncation, 'a history_truncated frame is emitted');
-    assert.equal(truncation?.anchorId, 'e-u2');
-    assert.equal(truncation?.sessionId, SESSION_ID);
-    // Sequenced like every other run event, so a reconnecting tab replays it.
-    assert.equal(typeof truncation?.seq, 'number');
+    const reset = socket.frames.find((frame) => frame.kind === 'timeline_reset');
+    assert.ok(reset, 'a timeline_reset frame is emitted');
+    assert.equal(reset?.sessionId, SESSION_ID);
+    assert.equal(typeof reset?.seq, 'number');
+    assert.equal(typeof reset?.revision, 'number');
   });
 });
 
@@ -288,7 +287,7 @@ test('a provider that has to branch to rewind is rewound before the run, not dur
     const rewindCalls: unknown[] = [];
     let truncatedBeforeRewind = false;
     sessionsService.rewindSessionForEdit = async (sessionId: string, keepThroughId: string | null) => {
-      truncatedBeforeRewind = socket.frames.some((frame) => frame.kind === 'history_truncated');
+      truncatedBeforeRewind = socket.frames.some((frame) => frame.kind === 'timeline_reset');
       rewindCalls.push({ sessionId, keepThroughId });
     };
 
@@ -315,7 +314,7 @@ test('a provider that has to branch to rewind is rewound before the run, not dur
     // business. And they hear about it first: a rewind that branches waits on
     // a spawned process, and holding the frame until it returned left the
     // replaced message on screen for about a second.
-    assert.ok(socket.frames.some((frame) => frame.kind === 'history_truncated'));
+    assert.ok(socket.frames.some((frame) => frame.kind === 'timeline_reset'));
     assert.equal(truncatedBeforeRewind, true);
   }, CODEX_TRANSCRIPT_ROWS);
 });

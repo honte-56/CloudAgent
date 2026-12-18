@@ -250,6 +250,10 @@ export type MessageKind =
  */
 export type GatewayEventKind =
   | 'chat_subscribed'
+  | 'chat_pong'
+  | 'timeline_upsert'
+  | 'timeline_delta'
+  | 'timeline_reset'
   | 'session_upserted'
   | 'loading_progress'
   | 'protocol_error'
@@ -1762,7 +1766,7 @@ export type TaskProgressSnapshot = {
   kind: 'conversation' | 'agent' | 'workflow' | 'command';
   status: string;
   childSessionId?: string;
-  messages?: NormalizedMessage[];
+  messages?: TimelineItem[];
   totalMessages?: number;
   activity?: SubagentActivity[];
   activityCount?: number;
@@ -1837,3 +1841,166 @@ export type GuestProxyTarget = {
   workspacePath: string;
   allowedProviders: GuestSandboxProvider[];
 };
+
+// ---------------------------
+
+//----------------- TIMELINE PROJECTION ------------
+
+/**
+ * Discriminant for the single canonical transcript item stored in SQLite,
+ * served by the timeline snapshot API, and pushed over the chat WebSocket.
+ */
+export type TimelineItemKind =
+  | 'user'
+  | 'assistant'
+  | 'thinking'
+  | 'tool'
+  | 'compact'
+  | 'error';
+
+/**
+ * Live lifecycle state of a background task (agent, workflow, or backgrounded
+ * shell command) folded onto the launching `tool` timeline item.
+ */
+export type TimelineLiveTaskStatus = {
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  taskId?: string;
+  taskType?: string;
+  workflowName?: string;
+  description?: string;
+  summary?: string;
+  usage?: TaskUsage;
+  agents?: WorkflowAgentProgress[];
+};
+
+/**
+ * Canonical projected transcript entry shared across SQLite storage, HTTP
+ * snapshots, WebSocket deltas, and the frontend virtualized timeline.
+ *
+ * Provider-specific nuances (tool result pairing, subagent activity folding,
+ * background task status updates, 3-part compaction folding, task notifications,
+ * runtime-instruction stripping, and plan envelopes) are resolved before an
+ * item is persisted so clients render it directly without reconciliation.
+ */
+export type TimelineItem = {
+  /** Stable identifier unique within a session; used as SQLite PK, upsert key, and React key. */
+  id: string;
+  /** Strictly increasing 1-based ordinal within a session for deterministic ordering and cursor paging. */
+  position: number;
+  /** Render category of this entry. */
+  kind: TimelineItemKind;
+  /** ISO-8601 timestamp recorded when the item first appeared. */
+  timestamp: string;
+  /** Primary text body for user, assistant, thinking, compact, or error items. */
+  content?: string;
+  /** Optional display/copy summary text (for example local slash commands or tool copy overrides). */
+  displayText?: string;
+  /** Assistant model reported by the provider, when known. */
+  model?: string;
+  /** True while assistant or thinking text is still streaming live. */
+  isStreaming?: boolean;
+  /** User-attached image descriptors. */
+  images?: unknown[];
+  /** User-attached non-image file descriptors. */
+  files?: unknown[];
+  /** Provider-native anchor addressed by `chat.edit-send` when this user turn is editable. */
+  editAnchorId?: string;
+  /** Provider-native boundary addressed by `POST /sessions/:id/fork` when forkable. */
+  forkAnchorId?: string;
+  /** Local slash-command metadata preserved from Claude transcripts. */
+  commandName?: string;
+  commandMessage?: string;
+  commandArgs?: string;
+  isLocalCommand?: boolean;
+  isLocalCommandStdout?: boolean;
+  /** True when an assistant item represents a background-task completion notice. */
+  isTaskNotification?: boolean;
+  taskNotificationStatus?: string;
+  /** Stored memory references cited by an assistant reply. */
+  memoryCitations?: MemoryCitation[];
+  /** Compaction phase and token metrics for `kind: 'compact'` items. */
+  compact?: CompactionInfo;
+  /** Collapsible compaction summary folded onto its `compact` item. */
+  compactSummary?: string;
+  /** Provider tool call identifier for `kind: 'tool'` items. */
+  toolId?: string;
+  /** Canonical tool name for `kind: 'tool'` items. */
+  toolName?: string;
+  /** Tool call input payload for `kind: 'tool'` items. */
+  toolInput?: unknown;
+  /** Tool execution output folded directly onto the owning `tool` item. */
+  toolResult?: {
+    content?: string;
+    isError?: boolean;
+    toolUseResult?: unknown;
+  } | null;
+  /** Explicit lifecycle reported by the provider (`running` | `completed` | `failed` | `stopped`). */
+  toolStatus?: string;
+  /** Subagent metadata for spawning tool calls. */
+  subagent?: SubagentInfo;
+  /** Chronological child activity folded onto the spawning `tool` item. */
+  subagentActivity?: SubagentActivity[];
+  /** Workflow run summary folded onto a `Workflow` tool call. */
+  workflow?: WorkflowInfo;
+  /** Live background-task progress folded onto the launching `tool` item. */
+  taskStatus?: TimelineLiveTaskStatus;
+};
+
+/**
+ * Bounded turn-window snapshot returned by `GET /api/providers/sessions/:id/timeline`
+ * and carried by `timeline_reset` frames.
+ */
+export type TimelineSnapshot = {
+  sessionId: string;
+  /** Highest sequence number reflected in this snapshot. */
+  seq: number;
+  /** Monotonic timeline generation; increments on edit/rewind or full replacement. */
+  revision: number;
+  /** Items ordered ascending by `position`. */
+  items: TimelineItem[];
+  /** True when older items exist before `oldestPosition`. */
+  hasMore: boolean;
+  /** Stable `before` cursor for loading the next older page, or null when empty. */
+  oldestPosition: number | null;
+  /** Total number of projected items currently stored for this session. */
+  total: number;
+  /** Latest known token usage snapshot for the session, when available. */
+  tokenUsage?: unknown;
+};
+
+/** WebSocket frame upserting one complete `TimelineItem` by `item.id`. */
+export type TimelineUpsertEvent = {
+  kind: 'timeline_upsert';
+  sessionId: string;
+  seq: number;
+  revision: number;
+  item: TimelineItem;
+};
+
+/** WebSocket frame appending a coalesced streaming text chunk to an active item. */
+export type TimelineDeltaEvent = {
+  kind: 'timeline_delta';
+  sessionId: string;
+  seq: number;
+  revision: number;
+  itemId: string;
+  position: number;
+  delta: string;
+  timestamp: string;
+  model?: string;
+};
+
+/** WebSocket frame atomically replacing the client's timeline window after truncation or external sync. */
+export type TimelineResetEvent = {
+  kind: 'timeline_reset';
+  sessionId: string;
+  seq: number;
+  revision: number;
+  snapshot: TimelineSnapshot;
+};
+
+/** Union of all timeline synchronization WebSocket events. */
+export type TimelineEvent =
+  | TimelineUpsertEvent
+  | TimelineDeltaEvent
+  | TimelineResetEvent;

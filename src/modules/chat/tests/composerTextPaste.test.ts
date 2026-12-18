@@ -26,7 +26,7 @@ function composer(isLoading = false) {
     provider: 'claude', permissionMode: 'default', cyclePermissionMode() {},
     resolvePermissionModeForProvider: () => 'default', currentProviderModel: 'test', currentProviderEffort: 'medium',
     isLoading, canAbortSession: isLoading, tokenBudget: null, sendMessage,
-    scrollToBottom() {}, addMessage() {}, setIsUserScrolledUp() {}, setPendingPermissionRequests() {},
+    scrollToBottom() {}, addLocalItem() {}, setIsUserScrolledUp() {}, setPendingPermissionRequests() {},
   }));
   return { view, sendMessage };
 }

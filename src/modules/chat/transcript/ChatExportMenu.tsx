@@ -3,26 +3,19 @@ import { useTranslation } from 'react-i18next';
 import { Braces, Download, FileCode2, FileText, Loader2 } from 'lucide-react';
 
 import { ActionMenu } from '@/shared/ui';
-import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types';
+import type { DiffLine, LLMProvider, Project, TimelineItem } from '@/shared/types';
 import {
   downloadTranscriptExport,
   type TranscriptExportFormat,
 } from '@/modules/chat/utils/chatExport';
 
 type ChatExportMenuProps = {
-  messages: ChatMessage[];
+  items: TimelineItem[];
   sessionTitle?: string;
   provider: LLMProvider | string;
   selectedProject?: Project | null;
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
-  /**
-   * Loads the rest of the conversation before exporting.
-   *
-   * The transcript is paged, so `messages` is usually the tail of it. Without
-   * this, exporting a long session silently produced a file containing the
-   * last twenty messages.
-   */
-  onLoadFullTranscript?: () => Promise<ChatMessage[]>;
+  onLoadFullTranscript?: () => Promise<TimelineItem[]>;
 };
 
 const FORMATS: Array<{ id: TranscriptExportFormat; icon: typeof FileText; labelKey: string; descriptionKey: string }> = [
@@ -32,11 +25,11 @@ const FORMATS: Array<{ id: TranscriptExportFormat; icon: typeof FileText; labelK
 ];
 
 /**
- * Rendered by chat's ChatMessagesPane header so the open conversation can be
- * downloaded as a self-contained web page, as Markdown, or as JSON.
+ * Used by MessagesTimeline header so the open conversation can be downloaded
+ * as a self-contained web page, as Markdown, or as JSON.
  */
 export default function ChatExportMenu({
-  messages,
+  items,
   sessionTitle,
   provider,
   selectedProject,
@@ -44,20 +37,19 @@ export default function ChatExportMenu({
   onLoadFullTranscript,
 }: ChatExportMenuProps) {
   const { t } = useTranslation('chat');
-  // Building a large transcript takes long enough to notice, and the download
-  // only appears at the end — without this the button looks unresponsive.
+  // Shows a spinner on the selected format while full-transcript export runs.
   const [busyFormat, setBusyFormat] = useState<TranscriptExportFormat | null>(null);
 
-  if (messages.length === 0) {
+  if (items.length === 0) {
     return null;
   }
 
   const runExport = async (format: TranscriptExportFormat) => {
     setBusyFormat(format);
     try {
-      const fullMessages = (await onLoadFullTranscript?.()) ?? messages;
+      const fullItems = (await onLoadFullTranscript?.()) ?? items;
       await downloadTranscriptExport(format, {
-        messages: fullMessages.length > 0 ? fullMessages : messages,
+        items: fullItems.length > 0 ? fullItems : items,
         sessionTitle: sessionTitle?.trim() || t('export.untitled'),
         provider,
         selectedProject,

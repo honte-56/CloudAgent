@@ -5,7 +5,7 @@ import { beforeEach, test, vi } from 'vitest';
 import { PromptInput } from '@/modules/chat/composer/PromptInput';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { readDraftText, readQueuedMessage, writeQueuedMessage, resetChatDrafts } from '@/shared/chatDrafts';
-import type { ChatMessage, PermissionMode, Project } from '@/shared/types';
+import type { PermissionMode, Project, TimelineItem } from '@/shared/types';
 
 const { steerSession, uploadAttachment, native } = vi.hoisted(() => ({ steerSession: vi.fn(), uploadAttachment: vi.fn(), native: new Map<string, Array<any>>() }));
 vi.mock('@/shared/api', () => {
@@ -41,7 +41,7 @@ vi.mock('@/shared/api', () => {
 const PROJECT = { projectId: 'p', fullPath: '/tmp/p' } as Project;
 
 function composer(provider: 'codex' | 'claude' | 'antigravity' | 'cursor' = 'codex', background = false, send?: (message: unknown) => Promise<void>) {
-  const messages: ChatMessage[] = [];
+  const messages: Array<Omit<TimelineItem, 'position'>> = [];
   const view = renderHook(({ session }: { session: { id: string } }) => useChatComposerState({
     selectedProject: PROJECT,
     selectedSession: session, currentSessionId: session.id,
@@ -50,7 +50,7 @@ function composer(provider: 'codex' | 'claude' | 'antigravity' | 'cursor' = 'cod
     currentProviderModel: 'test-model', currentProviderEffort: 'medium',
     isLoading: send ? false : !background, processingSessions: background ? new Map([[session.id, { background: true, canInterrupt: false, statusText: 'Running background task', startedAt: Date.now() }]]) : undefined, canAbortSession: true, tokenBudget: null,
     sendMessage: send ?? (() => { throw new Error('Steering must not start a second turn'); }),
-    scrollToBottom: () => {}, addMessage: (message) => { messages.push(message as ChatMessage); },
+    scrollToBottom: () => {}, addLocalItem: (item) => { messages.push(item); },
     setIsUserScrolledUp: () => {}, setPendingPermissionRequests: () => {},
   }), { initialProps: { session: { id: 'session-a' } } });
   return { view, messages };
@@ -103,7 +103,7 @@ for (const provider of ['codex', 'claude', 'antigravity'] as const) {
     assert.equal(view.result.current.queuedDraft, null);
     assert.equal(view.result.current.input, 'next draft');
     assert.equal(readDraftText('session-a'), 'next draft');
-    assert.equal(messages.filter(message => message.type === 'user').length, 0, 'native consumption events own the user echo');
+    assert.equal(messages.filter(message => message.kind === 'user').length, 0, 'native consumption events own the user echo');
     view.unmount();
   });
 }
@@ -136,7 +136,7 @@ test('a late queued acknowledgement preserves another session and its draft', as
   assert.equal(view.result.current.input, 'new draft');
   assert.equal(readDraftText('session-b'), 'new draft');
   assert.equal(readQueuedMessage('session-a'), null);
-  assert.equal(messages.filter((message) => message.type === 'user').length, 0);
+  assert.equal(messages.filter((message) => message.kind === 'user').length, 0);
   view.unmount();
 });
 
@@ -186,7 +186,7 @@ for (const outcome of ['accepted', 'rejected', 'switched', 'new-text']) {
       await pending;
     });
     assert.equal(view.result.current.input, outcome === 'accepted' ? '' : outcome === 'rejected' ? 'original' : 'new draft');
-    assert.equal(messages.filter(m => m.type === 'user').length, ['accepted', 'new-text'].includes(outcome) ? 1 : 0);
+    assert.equal(messages.filter(m => m.kind === 'user').length, ['accepted', 'new-text'].includes(outcome) ? 1 : 0);
     assert.equal(view.result.current.isSending, false);
     view.unmount();
   });
@@ -269,7 +269,7 @@ for (const rejected of [false, true]) {
     assert.deepEqual(steerSession.mock.calls[0], ['session-a', '', [attachment], true]);
     assert.equal(view.result.current.nativeQueuedMessages[0]?.attachments.length ?? 0, rejected ? 1 : 0);
     assert.equal(uploadAttachment.mock.calls.length, 1);
-    if (rejected) assert.equal(messages[0].type, 'error');
+    if (rejected) assert.equal(messages[0].kind, 'error');
     else assert.equal(messages.length, 0);
     picker.unmount(); view.unmount();
   });

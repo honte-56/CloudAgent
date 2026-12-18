@@ -1,8 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { ArrowDown, Loader2, RefreshCw, X } from 'lucide-react';
 import { api, readApiJson } from '@/shared/api';
 import type { DiffLine, Project, TaskProgressSnapshot } from '@/shared/types';
-import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { SubagentTimeline } from '@/modules/chat/tools/SubagentTimeline';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
@@ -33,7 +32,7 @@ export const TaskProgressPanel = memo(({ sessionId, toolUseId, title, selectedPr
   const scroll = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const refreshRef = useRef<() => void>(() => {});
-  const messages = useMemo(() => normalizedToChatMessages(snapshot?.messages ?? []), [snapshot?.messages]);
+  const items = snapshot?.messages ?? [];
 
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -98,9 +97,17 @@ export const TaskProgressPanel = memo(({ sessionId, toolUseId, title, selectedPr
       {!snapshot && !error && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />正在读取子任务…</div>}
       {more && <button type="button" className="mb-3 rounded border px-3 py-1 text-xs" onClick={() => { setFollowing(false); setLimit(value => Math.min(500, value + 100)); }}>加载更早的进展</button>}
       <PermissionContext.Provider value={null}>
-        {messages.map((message, index) => <MessageComponent key={String(message.id ?? message.toolId ?? `${message.timestamp}-${index}`)}
-          message={message} prevMessage={index > 0 ? messages[index - 1] : null} createDiff={createDiff}
-          selectedProject={selectedProject} provider={snapshot!.provider} showThinking />)}
+        {items.map((item, index) => (
+          <MessageComponent
+            key={item.id}
+            item={item}
+            prevItem={index > 0 ? items[index - 1] : null}
+            createDiff={createDiff}
+            selectedProject={selectedProject}
+            provider={snapshot!.provider}
+            showThinking
+          />
+        ))}
         {!!snapshot?.activity?.length && <SubagentTimeline activity={snapshot.activity} activityCount={snapshot.activityCount} createDiff={createDiff} selectedProject={selectedProject} showAll />}
       </PermissionContext.Provider>
       {snapshot?.output && <pre className="whitespace-pre-wrap break-words rounded bg-muted/40 p-3 font-mono text-xs leading-relaxed">{snapshot.output}</pre>}

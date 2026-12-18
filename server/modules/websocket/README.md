@@ -154,14 +154,11 @@ disjoint window instead of concatenating unrelated ranges. Older-page reads are
 serialized with refreshes. Claude's absorbed `queued_command` inputs become user
 rows, while its synthetic `No response requested.` placeholders are omitted.
 
-Regression coverage lives in `timelineStreaming.test.tsx`,
-`sessionMessagePagination.test.ts`, and the websocket subscription tests. To
-also replay a local capture, set `CLOUDCLI_SESSION_REPLAY_DIR` to a directory
-containing normalized `history.json` (`{ messages: [...] }`) and `events.json`
-(journal rows with JSON-string `payload` fields), then run
-`NODE_ENV=test npm run test:client -- src/modules/chat/tests/recordedSessionTimeline.test.tsx`.
-Captures remain outside the repository; the optional tests assert convergence
-for a live session, a completed-session reload, and a mid-turn reload.
+Regression coverage lives in `server/modules/database/tests/session-timeline.test.ts`,
+`server/modules/websocket/tests/chat-run-registry.test.ts`,
+`server/modules/websocket/tests/chat-background-subscribe.test.ts`,
+`src/modules/chat/tests/timelineStore.test.tsx`, and
+`src/modules/chat/tests/timelineRows.test.ts`.
 
 ## `/shell` Terminal Flow
 

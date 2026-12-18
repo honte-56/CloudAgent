@@ -99,7 +99,7 @@ const renderComposer = (sendMessage: ReturnType<typeof vi.fn>, sendByCtrlEnter?:
     sendMessage,
     sendByCtrlEnter,
     scrollToBottom: () => undefined,
-    addMessage: () => undefined,
+    addLocalItem: () => undefined,
     setIsUserScrolledUp: () => undefined,
     setPendingPermissionRequests: () => undefined,
   }),

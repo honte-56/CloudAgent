@@ -453,18 +453,19 @@ describe('a Workflow tool call in the transcript', () => {
     const { container } = render(
       <UiPreferencesProvider>
         <MessageComponent
-          message={{
-            type: 'assistant',
+          item={{
+            id: 'tool:toolu_workflow_1',
+            position: 1,
+            kind: 'tool',
             content: '',
             timestamp: '2026-08-21T10:32:10.000Z',
-            isToolUse: true,
             toolName: 'Workflow',
             toolId: 'toolu_workflow_1',
             toolInput: JSON.stringify({ script: SCRIPT, description: 'Parallel frontend architecture audit' }, null, 2),
             toolResult: LAUNCH_ACK,
             taskStatus: { status: 'running', workflowName: 'frontend-architecture-audit', summary: 'Verify 3/6' },
           }}
-          prevMessage={null}
+          prevItem={null}
           createDiff={() => []}
           provider="claude"
         />

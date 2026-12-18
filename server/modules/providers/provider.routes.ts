@@ -1089,18 +1089,14 @@ router.put(
 );
 
 router.get(
-  '/sessions/:sessionId/messages',
+  '/sessions/:sessionId/timeline',
   asyncHandler(async (req: Request, res: Response) => {
     const sessionId = parseSessionId(req.params.sessionId);
-    const limit = parseBoundedIntegerQuery(req.query.limit, 'limit', null, 0);
-    const offset = parseBoundedIntegerQuery(req.query.offset, 'offset', 0, 0);
-
-    const before = req.query.before;
-    if (before !== undefined && (typeof before !== 'string' || !before.length || before.length > 1024)) {
-      throw new AppError('Invalid history cursor.', { code: 'INVALID_CURSOR', statusCode: 400 });
-    }
-    const result = await sessionsService.fetchHistory(sessionId, { limit, offset, before });
-    res.json(createApiSuccessResponse(result));
+    const before = parseBoundedIntegerQuery(req.query.before, 'before', null, 1);
+    const full = parseOptionalBooleanQuery(req.query.full, 'full') ?? false;
+    const forceSync = parseOptionalBooleanQuery(req.query.sync, 'sync') ?? false;
+    const snapshot = await sessionsService.fetchTimeline(sessionId, { before, full, forceSync });
+    res.json(createApiSuccessResponse(snapshot));
   }),
 );
 

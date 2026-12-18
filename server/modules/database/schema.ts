@@ -280,6 +280,51 @@ CREATE TABLE IF NOT EXISTS superseded_provider_sessions (
 );
 `;
 
+/**
+ * Used by Database (`migrations.ts`, `session-timeline.db.ts`) to store
+ * per-session timeline projection metadata: monotonic delivery sequence,
+ * generation revision, next item ordinal, disk-import fingerprint, and latest
+ * token usage snapshot.
+ */
+export const SESSION_TIMELINE_STATE_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS session_timeline_state (
+    session_id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1,
+    next_position INTEGER NOT NULL DEFAULT 1,
+    source_path TEXT,
+    source_mtime_ms INTEGER,
+    source_size INTEGER,
+    token_usage_json TEXT,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+`;
+
+/**
+ * Used by Database (`migrations.ts`, `session-timeline.db.ts`) to store the
+ * canonical projected transcript items for every session.
+ */
+export const SESSION_TIMELINE_ITEMS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS session_timeline_items (
+    session_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    updated_seq INTEGER NOT NULL,
+    PRIMARY KEY (session_id, item_id)
+);
+`;
+
+/**
+ * Used by Database (`migrations.ts`, `session-timeline.db.ts`) to index
+ * timeline items by position (paging) and updated sequence (reconnect replay).
+ */
+export const SESSION_TIMELINE_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_timeline_items_session_pos ON session_timeline_items(session_id, position);
+CREATE INDEX IF NOT EXISTS idx_timeline_items_session_seq ON session_timeline_items(session_id, updated_seq);
+`;
+
 export const INIT_SCHEMA_SQL = `
 -- Initialize authentication database
 PRAGMA foreign_keys = ON;
@@ -345,4 +390,8 @@ ${SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL}
 ${GUEST_SANDBOXES_TABLE_SCHEMA_SQL}
 CREATE INDEX IF NOT EXISTS idx_guest_sandboxes_user_id ON guest_sandboxes(user_id);
 CREATE INDEX IF NOT EXISTS idx_guest_sandboxes_expires_at ON guest_sandboxes(expires_at);
+
+${SESSION_TIMELINE_STATE_TABLE_SCHEMA_SQL}
+${SESSION_TIMELINE_ITEMS_TABLE_SCHEMA_SQL}
+${SESSION_TIMELINE_INDEXES_SQL}
 `;

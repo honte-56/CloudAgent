@@ -9,7 +9,7 @@ import test from 'node:test';
 
 import express from 'express';
 
-import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, sessionTimelineDb, sessionsDb } from '@/modules/database/index.js';
 import { chatRunRegistry, connectedClients } from '@/modules/websocket/index.js';
 import type { NormalizedMessage } from '@/shared/types.js';
 import { createNormalizedMessage } from '@/shared/utils.js';
@@ -140,20 +140,25 @@ test('an API run is registered like a chat send: listed while running, streamed 
       assert.equal(running.provider, 'claude');
       assert.match(running.sessionId, /^app-/, 'listed under the app session id the route allocated');
       assert.deepEqual(runtime.seen, [{ sessionId: running.sessionId, writerIsGateway: true }], 'the runtime gets the app id and the run\'s gateway writer');
-      // A tab that opens the session mid-run replays what it missed.
-      assert.deepEqual(chatRunRegistry.replayEvents(running.sessionId, 0).map((event) => event.kind), ['text']);
+      // A tab that opens the session mid-run reads the projected item straight from SQLite.
+      assert.deepEqual(
+        sessionTimelineDb.listItemsSinceSeq(running.sessionId, 0).items.map((item) => item.kind),
+        ['assistant'],
+      );
 
       runtime.release();
       const response = await responsePromise;
       assert.equal(response.status, 200);
       assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/);
       const events = await readEvents(response);
-      assert.deepEqual(events.map((event) => event.type ?? event.kind), ['status', 'session-id', 'text', 'complete', 'done']);
+      assert.deepEqual(events.map((event) => event.type ?? event.kind), ['status', 'session-id', 'timeline_upsert', 'complete', 'done']);
       assert.equal(events[1]?.sessionId, running.sessionId, 'session-id names the app session, not the provider\'s');
-      // Provider events reach the stream as a tab would see them: app session id, sequenced, no session_created.
-      const text = events[2] as NormalizedMessage;
-      assert.equal(text.sessionId, running.sessionId);
-      assert.equal(text.seq, 1);
+      // Provider events reach the stream as projected timeline upserts with app session id and seq.
+      const upsert = events[2] as { sessionId?: string; seq?: number; item?: { kind?: string; content?: string } };
+      assert.equal(upsert.sessionId, running.sessionId);
+      assert.equal(upsert.seq, 1);
+      assert.equal(upsert.item?.kind, 'assistant');
+      assert.equal(upsert.item?.content, 'hello');
 
       assert.equal(chatRunRegistry.isProcessing(running.sessionId), false, 'the terminal complete ends the run');
       assert.equal(sessionsDb.getSessionById(running.sessionId)?.provider_session_id, 'native-1', 'the native id the runtime announced is mapped onto the row');

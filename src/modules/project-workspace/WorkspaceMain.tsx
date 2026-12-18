@@ -29,7 +29,6 @@ type WorkspaceMainProps = {
   onNavigateToSession: (targetSessionId: string, options?: SessionNavigationOptions) => void;
   onSessionEstablished: (sessionId: string, context: SessionEstablishedContext) => void;
   onShowSettings: (tab?: SettingsMainTab) => void;
-  externalMessageUpdate: number;
   newSessionTrigger: number;
   /** Switches the app to another project — used by the git panel's Worktrees view. */
   onProjectSelect: (project: Project) => void;
@@ -53,7 +52,6 @@ function WorkspaceMain({
   onNavigateToSession,
   onSessionEstablished,
   onShowSettings,
-  externalMessageUpdate,
   newSessionTrigger,
   onProjectSelect,
   onProjectsRefresh,
@@ -172,7 +170,6 @@ function WorkspaceMain({
                 showRawParameters={showRawParameters}
                 showThinking={showThinking}
                 sendByCtrlEnter={sendByCtrlEnter}
-                externalMessageUpdate={externalMessageUpdate}
                 newSessionTrigger={newSessionTrigger}
                 onShowAllTasks={tasksEnabled ? showAllTasks : null}
               />

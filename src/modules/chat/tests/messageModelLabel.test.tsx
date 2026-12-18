@@ -5,11 +5,10 @@ import { render } from '@testing-library/react';
 import { describe, expect, it, test } from 'vitest';
 
 import '@/modules/i18n';
-import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { formatAnsweringModelLabel } from '@/modules/chat/utils/modelLabel';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
-import type { ChatMessage, NormalizedMessage } from '@/shared/types';
+import type { TimelineItem } from '@/shared/types';
 
 // The model ids that actually appear on assistant rows in real Claude Code
 // transcripts, taken from a ~86k-row sample of this machine's `~/.claude`.
@@ -23,9 +22,6 @@ describe('the label a reported model is shortened to', () => {
   });
 
   it('keeps a 1M-context id distinct from the base model if one is ever reported', () => {
-    // Claude Code writes the base id on assistant rows today, so this guards
-    // the mapping rather than describing current transcripts: the same family
-    // at a different context window and price must not read as the base.
     expect(formatAnsweringModelLabel('claude-opus-5[1m]')).toBe('Opus 1M');
     expect(formatAnsweringModelLabel('claude-opus-5')).toBe('Opus');
   });
@@ -40,37 +36,17 @@ describe('the label a reported model is shortened to', () => {
   });
 });
 
-const normalized = (overrides: Partial<NormalizedMessage>): NormalizedMessage => ({
-  id: 'row-1',
-  sessionId: 'session-1',
-  timestamp: '2026-08-19T12:00:00.000Z',
-  provider: 'claude',
-  kind: 'text',
-  role: 'assistant',
-  content: 'Here is the plan.',
-  ...overrides,
-});
-
-test('the model the backend reported survives the conversion into a rendered message', () => {
-  const [reply] = normalizedToChatMessages([normalized({ model: 'claude-opus-5' })]);
-  assert.equal(reply?.model, 'claude-opus-5');
-
-  // A reply the provider named no model for must not inherit one.
-  const [unlabelled] = normalizedToChatMessages([normalized({ id: 'row-2', model: undefined })]);
-  assert.equal(unlabelled?.model, undefined);
-});
-
-const renderMessage = (message: ChatMessage) =>
+const renderMessage = (item: Partial<TimelineItem> & Pick<TimelineItem, 'kind' | 'timestamp'>) =>
   render(
     <UiPreferencesProvider>
-      <MessageComponent message={message} prevMessage={null} createDiff={() => []} provider="claude" />
+      <MessageComponent item={{ id: 'item-1', position: 1, ...item }} prevItem={null} createDiff={() => []} provider="claude" />
     </UiPreferencesProvider>,
   );
 
 describe('the model label in the message footer', () => {
   it('names the model that answered, beside the copy control', () => {
     const { container } = renderMessage({
-      type: 'assistant',
+      kind: 'assistant',
       content: 'Here is the plan.',
       timestamp: '2026-08-19T12:00:00.000Z',
       model: 'claude-opus-5',
@@ -82,11 +58,8 @@ describe('the model label in the message footer', () => {
   });
 
   it('shows nothing for a reply the provider reported no model for', () => {
-    // A row Claude Code fabricated locally — the usage-limit notice — reaches
-    // the client with no model, and a guessed label would claim a request that
-    // never ran.
     const { container } = renderMessage({
-      type: 'assistant',
+      kind: 'assistant',
       content: 'Claude usage limit reached.',
       timestamp: '2026-08-19T12:00:00.000Z',
     });
@@ -96,7 +69,7 @@ describe('the model label in the message footer', () => {
 
   it('leaves the user turn unlabelled', () => {
     const { container } = renderMessage({
-      type: 'user',
+      kind: 'user',
       content: 'Plan the refactor.',
       timestamp: '2026-08-19T12:00:00.000Z',
     });

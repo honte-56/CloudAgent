@@ -802,7 +802,17 @@ export const sessionsDb = {
   deleteSessionsByProjectPath(projectPath: string): void {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPath(projectPath);
-    db.prepare(`DELETE FROM sessions WHERE project_path = ?`).run(normalizedProjectPath);
+    db.transaction(() => {
+      db.prepare(
+        `DELETE FROM session_timeline_items
+         WHERE session_id IN (SELECT session_id FROM sessions WHERE project_path = ?)`,
+      ).run(normalizedProjectPath);
+      db.prepare(
+        `DELETE FROM session_timeline_state
+         WHERE session_id IN (SELECT session_id FROM sessions WHERE project_path = ?)`,
+      ).run(normalizedProjectPath);
+      db.prepare(`DELETE FROM sessions WHERE project_path = ?`).run(normalizedProjectPath);
+    })();
   },
 
   getSessionName(sessionId: string, provider: string): string | null {
@@ -833,15 +843,29 @@ export const sessionsDb = {
 
   deleteSessionById(sessionId: string): boolean {
     const db = getConnection();
-    return db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId).changes > 0;
+    return db.transaction(() => {
+      db.prepare('DELETE FROM session_timeline_items WHERE session_id = ?').run(sessionId);
+      db.prepare('DELETE FROM session_timeline_state WHERE session_id = ?').run(sessionId);
+      return db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId).changes > 0;
+    })();
   },
 
   /** Used by the OpenCode synchronizer to remove indexed child sessions by their native id. */
   deleteSessionByProviderSessionId(providerSessionId: string, provider: string): boolean {
     const db = getConnection();
-    return db
-      .prepare('DELETE FROM sessions WHERE provider_session_id = ? AND provider = ?')
-      .run(providerSessionId, provider).changes > 0;
+    return db.transaction(() => {
+      db.prepare(
+        `DELETE FROM session_timeline_items
+         WHERE session_id IN (SELECT session_id FROM sessions WHERE provider_session_id = ? AND provider = ?)`,
+      ).run(providerSessionId, provider);
+      db.prepare(
+        `DELETE FROM session_timeline_state
+         WHERE session_id IN (SELECT session_id FROM sessions WHERE provider_session_id = ? AND provider = ?)`,
+      ).run(providerSessionId, provider);
+      return db
+        .prepare('DELETE FROM sessions WHERE provider_session_id = ? AND provider = ?')
+        .run(providerSessionId, provider).changes > 0;
+    })();
   },
 
   /**

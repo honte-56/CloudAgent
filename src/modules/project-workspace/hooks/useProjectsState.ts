@@ -444,7 +444,6 @@ export function useProjectsState({
   const [loadingProgress, setLoadingProgress] = useState<LoadingProgress | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState('agents');
-  const [externalMessageUpdate, setExternalMessageUpdate] = useState(0);
   /**
    * `newSessionTrigger` is an explicit, monotonic intent signal for user-driven
    * New Session actions.
@@ -821,17 +820,12 @@ export function useProjectsState({
         return;
       }
 
-      // The transcript of the currently viewed session changed on disk while
-      // no run is active here (e.g. edited from another client or the CLI):
-      // signal the chat view to reload its messages.
       const currentSelectedSession = selectedSessionRef.current;
       if (
-        currentSelectedSession
-        && upsert.sessionId === currentSelectedSession.id
-        && !isSessionProcessing(upsert.sessionId)
+        !currentSelectedSession
+        || upsert.sessionId !== currentSelectedSession.id
+        || isSessionProcessing(upsert.sessionId)
       ) {
-        setExternalMessageUpdate((prev) => prev + 1);
-      } else {
         markSessionAttention(upsert.sessionId);
       }
 
@@ -1366,7 +1360,6 @@ export function useProjectsState({
     loadingProgress,
     showSettings,
     settingsInitialTab,
-    externalMessageUpdate,
     newSessionTrigger,
     setActiveTab,
     setSidebarOpen,

@@ -31,16 +31,15 @@ const project: Project = {
 const session: ProjectSession = { id: 'session-a', summary: 'A', lastActivity: '2026-01-01T00:00:00.000Z', messageCount: 1 } as ProjectSession;
 
 const store = {
-  fetchFromServer: vi.fn(async () => ({ fetchedAt: 1, status: 'idle' as const, total: 0, hasMore: false, offset: 0 })),
-  fetchMore: vi.fn(),
-  appendRealtime: vi.fn(),
-  refreshLatestFromServer: vi.fn(),
-  setActiveSession: vi.fn(),
-  isStale: vi.fn(() => false),
-  updateStreaming: vi.fn(),
+  fetchLatest: vi.fn(async () => ({ loaded: true, status: 'idle' as const, total: 0, hasMore: false, orderedItems: [] })),
+  fetchOlder: vi.fn(),
+  addLocalItem: vi.fn(),
   finalizeStreaming: vi.fn(),
-  getMessages: vi.fn(() => []),
-  getSessionSlot: vi.fn(() => ({ fetchedAt: 1, status: 'idle' as const, total: 0, hasMore: false, offset: 0 })),
+  getItems: vi.fn(() => []),
+  getSlotSnapshot: vi.fn(() => ({ loaded: true, status: 'idle' as const, total: 0, hasMore: false, orderedItems: [], seq: 0, revision: 1 })),
+  setActiveSession: vi.fn(),
+  subscribe: vi.fn(() => () => {}),
+  getVersion: vi.fn(() => 0),
 };
 
 async function renderWith(processingSessions: SessionActivityMap) {
@@ -54,8 +53,7 @@ async function renderWith(processingSessions: SessionActivityMap) {
         ws: null,
         sendMessage: vi.fn(),
         statusCheckSentAtRef: { current: new Map() },
-        lastSeqRef: { current: new Map() },
-        sessionStore: store as never,
+        timelineStore: store as never,
         processingSessions,
       }),
     { initialProps: { selectedSession: session as ProjectSession | null } },

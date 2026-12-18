@@ -29,7 +29,8 @@ export type { ScheduledMessageRow, ScheduledMessageStatus } from './repositories
 
 export { projectGithubCredentialsDb } from '@/modules/database/repositories/project-github-credentials.db.js';
 
-export { chatEventsDb } from '@/modules/database/repositories/chat-events.db.js';
+// sessionTimelineDb: used by Providers and WebSocket as the single SQLite source of truth for session timelines.
+export { sessionTimelineDb } from '@/modules/database/repositories/session-timeline.db.js';
 // antigravityCheckpointsDb: used by Providers to persist and prune hidden pre-turn ACP checkpoints.
 export { antigravityCheckpointsDb } from '@/modules/database/repositories/antigravity-checkpoints.db.js';
 export type { AntigravityEditCheckpointRow } from '@/modules/database/repositories/antigravity-checkpoints.db.js';

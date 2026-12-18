@@ -19,7 +19,7 @@ import { api } from '@/shared/api';
 import { isProjectSecretPath } from '@/shared/utils';
 import { MAX_CHAT_ATTACHMENTS, PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
 import { readUserPreference } from '@/shared/userSettings';
-import type { CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, QueuedDraft, SessionActivityMap, StatusCommandData,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand } from '@/shared/types';
+import type { CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, QueuedDraft, SessionActivityMap, StatusCommandData, QueuedSendOptions, ChatAttachment, TimelineItem, PendingPermissionRequest, PermissionMode, SessionEstablishedContext, Project, ProjectSession, LLMProvider, SlashCommand } from '@/shared/types';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
 import {
   clearQueuedMessage,
@@ -69,7 +69,7 @@ type UseChatComposerStateArgs = {
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
   onShowSettings?: () => void;
   scrollToBottom: () => void;
-  addMessage: (msg: ChatMessage) => void;
+  addLocalItem: (item: Omit<TimelineItem, 'position'>, targetSessionId?: string | null) => void;
   setIsUserScrolledUp: (isScrolledUp: boolean) => void;
   setPendingPermissionRequests: Dispatch<SetStateAction<PendingPermissionRequest[]>>;
 };
@@ -106,6 +106,9 @@ type SubmitOptions = {
 const createFakeSubmitEvent = () => {
   return { preventDefault: () => undefined } as unknown as FormEvent<HTMLFormElement>;
 };
+
+const createLocalItemId = (prefix: 'user' | 'local') =>
+  `${prefix}:${typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`;
 
 const MAX_ATTACHMENT_SIZE = 100 * 1024 * 1024;
 const PASTED_TEXT_ATTACHMENT_THRESHOLD = 2000;
@@ -194,7 +197,7 @@ export function useChatComposerState({
   onFileOpen,
   onShowSettings,
   scrollToBottom,
-  addMessage,
+  addLocalItem,
   setIsUserScrolledUp,
   setPendingPermissionRequests,
 }: UseChatComposerStateArgs) {
@@ -368,16 +371,18 @@ export function useChatComposerState({
 
         case 'memory':
           if (data.error) {
-            addMessage({
-              type: 'assistant',
+            addLocalItem({
+              id: createLocalItemId('local'),
+              kind: 'assistant',
               content: `Warning: ${data.message}`,
-              timestamp: Date.now(),
+              timestamp: new Date().toISOString(),
             });
           } else {
-            addMessage({
-              type: 'assistant',
+            addLocalItem({
+              id: createLocalItemId('local'),
+              kind: 'assistant',
               content: `${data.message}\n\nPath: \`${data.path}\``,
-              timestamp: Date.now(),
+              timestamp: new Date().toISOString(),
             });
             if (data.exists && onFileOpen) {
               onFileOpen(data.path);
@@ -393,7 +398,7 @@ export function useChatComposerState({
           console.warn('Unknown built-in command action:', action);
       }
     },
-    [onFileOpen, onShowSettings, addMessage],
+    [onFileOpen, onShowSettings, addLocalItem],
   );
 
   const closeCommandModal = useCallback(() => {
@@ -408,10 +413,11 @@ export function useChatComposerState({
         'This command contains bash commands that will be executed. Do you want to proceed?',
       );
       if (!confirmed) {
-        addMessage({
-          type: 'assistant',
+        addLocalItem({
+          id: createLocalItemId('local'),
+          kind: 'assistant',
           content: 'Command execution cancelled',
-          timestamp: Date.now(),
+          timestamp: new Date().toISOString(),
         });
         return;
       }
@@ -428,7 +434,7 @@ export function useChatComposerState({
         handleSubmitRef.current(createFakeSubmitEvent(), undefined, { skipCommandInterception: true });
       }
     }, 0);
-  }, [addMessage, setInput]);
+  }, [addLocalItem, setInput]);
 
   const executeCommand = useCallback(
     async (command: SlashCommand, rawInput?: string, options?: { preserveInput?: boolean }) => {
@@ -493,10 +499,11 @@ export function useChatComposerState({
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Error executing command:', error);
-        addMessage({
-          type: 'assistant',
+        addLocalItem({
+          id: createLocalItemId('local'),
+          kind: 'assistant',
           content: `Error executing command: ${message}`,
-          timestamp: Date.now(),
+          timestamp: new Date().toISOString(),
         });
       }
     },
@@ -509,7 +516,7 @@ export function useChatComposerState({
       provider,
       selectedProject,
       selectedSession?.id,
-      addMessage,
+      addLocalItem,
       tokenBudget,
       setInput,
     ],
@@ -592,8 +599,8 @@ export function useChatComposerState({
     const file = attachedFiles[index];
     if (!file) return;
     setAttachedFiles(previous => previous.filter(candidate => candidate !== file));
-    void cancelUpload(file).catch(error => addMessage({ type: 'error', content: error.message, timestamp: new Date() }));
-  }, [attachedFiles, cancelUpload, addMessage]);
+    void cancelUpload(file).catch(error => addLocalItem({ id: createLocalItemId('local'), kind: 'error', content: error.message, timestamp: new Date().toISOString() }));
+  }, [attachedFiles, cancelUpload, addLocalItem]);
 
   const handleAttachmentFiles = useCallback((files: File[]) => {
     const errors = new Map<string, string>();
@@ -726,19 +733,21 @@ export function useChatComposerState({
     setIsSteering(true);
     try {
       await steerQueuedMessage(targetSessionId);
-      const uploaded = (queued.uploadedAttachments ?? []) as ChatAttachment[];
+      // The server records the steered user turn into session_timeline_items
+      // and broadcasts `timeline_upsert` before resolving this call.
       if (sessionKeyRef.current === targetSessionId) {
-        addMessage({ type: 'user', content: queued.content, images: uploaded.filter(isImageAttachment), files: uploaded.filter(file => !isImageAttachment(file)), timestamp: new Date() });
         scrollToBottom();
       }
     } catch (error) {
-      if (sessionKeyRef.current === targetSessionId) addMessage({ type: 'error', content: error instanceof Error ? error.message : String(error), timestamp: new Date() });
+      if (sessionKeyRef.current === targetSessionId) {
+        addLocalItem({ id: createLocalItemId('local'), kind: 'error', content: error instanceof Error ? error.message : String(error), timestamp: new Date().toISOString() });
+      }
     } finally {
       if (sessionKeyRef.current === targetSessionId) setQueuedDraft(restoreQueuedDraft(targetSessionId));
       steeringInFlightRef.current = false;
       setIsSteering(false);
     }
-  }, [sessionKey, canSteer, queuedDraft, addMessage, scrollToBottom]);
+  }, [sessionKey, canSteer, queuedDraft, addLocalItem, scrollToBottom]);
 
   // Read at send time through a ref: the map changes on every poll, and a
   // submit handler rebuilt that often would re-render the whole composer.
@@ -791,10 +800,11 @@ export function useChatComposerState({
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('Queued file upload failed:', error);
-          addMessage({
-            type: 'error',
+          addLocalItem({
+            id: createLocalItemId('local'),
+            kind: 'error',
             content: `Failed to upload files: ${message}`,
-            timestamp: new Date(),
+            timestamp: new Date().toISOString(),
           });
           return;
         }
@@ -805,16 +815,15 @@ export function useChatComposerState({
           uploadedAttachments,
           options: queuedOptions,
         };
-        const useNativeQueue = provider === 'claude' || provider === 'codex' || provider === 'antigravity';
-        if (useNativeQueue) {
+        if (usesNativeQueue) {
           try { await enqueueNativeMessage(currentInput, uploadedAttachments); }
           catch (error) {
-            addMessage({ type: 'error', content: error instanceof Error ? error.message : String(error), timestamp: new Date() });
+            addLocalItem({ id: createLocalItemId('local'), kind: 'error', content: error instanceof Error ? error.message : String(error), timestamp: new Date().toISOString() });
             return;
           }
         } else if (queuedSessionKey) {
           if (readQueuedMessage(queuedSessionKey)) {
-            addMessage({ type: 'error', content: 'A message is already queued. Your new draft has been kept.', timestamp: new Date() });
+            addLocalItem({ id: createLocalItemId('local'), kind: 'error', content: 'A message is already queued. Your new draft has been kept.', timestamp: new Date().toISOString() });
             return;
           }
           // Write the claim ticket synchronously after upload; this closes the
@@ -839,7 +848,7 @@ export function useChatComposerState({
         }
 
         queuedDraftSessionRef.current = queuedSessionKey;
-        if (!useNativeQueue) setQueuedDraft(durableDraft);
+        if (!usesNativeQueue) setQueuedDraft(durableDraft);
         forgetUploads(currentAttachments);
         setInput('');
         inputValueRef.current = '';
@@ -902,10 +911,11 @@ export function useChatComposerState({
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('File upload failed:', error);
-          addMessage({
-            type: 'error',
+          addLocalItem({
+            id: createLocalItemId('local'),
+            kind: 'error',
             content: `Failed to upload files: ${message}`,
-            timestamp: new Date(),
+            timestamp: new Date().toISOString(),
           });
           return;
         }
@@ -943,19 +953,21 @@ export function useChatComposerState({
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('Session creation failed:', error);
-          addMessage({
-            type: 'error',
+          addLocalItem({
+            id: createLocalItemId('local'),
+            kind: 'error',
             content: `Failed to start a new session: ${message}`,
-            timestamp: new Date(),
+            timestamp: new Date().toISOString(),
           });
           return;
         }
 
         if (!targetSessionId) {
-          addMessage({
-            type: 'error',
+          addLocalItem({
+            id: createLocalItemId('local'),
+            kind: 'error',
             content: 'Failed to start a new session: no session id returned.',
-            timestamp: new Date(),
+            timestamp: new Date().toISOString(),
           });
           return;
         }
@@ -996,16 +1008,14 @@ export function useChatComposerState({
       }
 
       const attachmentRecords = uploadedAttachments as ChatAttachment[];
-      const userMessage: ChatMessage = {
-        type: 'user',
+      const clientMessageId = createLocalItemId('user');
+      const userItem: Omit<TimelineItem, 'position'> = {
+        id: clientMessageId,
+        kind: 'user',
         content: currentInput,
         images: attachmentRecords.filter(isImageAttachment),
         files: attachmentRecords.filter((attachment) => !isImageAttachment(attachment)),
-        timestamp: new Date(),
-        // Tags this echo as the replacement, so the truncation the server
-        // broadcasts a moment later cuts the turns being replaced without
-        // taking the message the user just sent with them.
-        ...(editingAnchorId ? { replacesAnchorId: editingAnchorId } : {}),
+        timestamp: new Date().toISOString(),
       };
 
       const sendingScope = draftScopeRef.current;
@@ -1020,6 +1030,7 @@ export function useChatComposerState({
           // report why it was refused.
           type: editingAnchorId ? 'chat.edit-send' : 'chat.send',
           sessionId: targetSessionId,
+          clientMessageId,
           ...(editingAnchorId ? { anchorId: editingAnchorId } : {}),
           content: messageContent,
           options: {
@@ -1029,7 +1040,7 @@ export function useChatComposerState({
         });
       } catch (error) {
         if (draftScopeRef.current === sendingScope || sessionKeyRef.current === targetSessionId) {
-          addMessage({ type: 'error', content: error instanceof Error ? error.message : String(error), timestamp: new Date() });
+          addLocalItem({ id: createLocalItemId('local'), kind: 'error', content: error instanceof Error ? error.message : String(error), timestamp: new Date().toISOString() });
         }
         return;
       }
@@ -1040,7 +1051,13 @@ export function useChatComposerState({
         if (readDraftText(targetSessionId) === currentInput) writeDraftText(targetSessionId, '');
         return;
       }
-      addMessage(userMessage);
+      // For `chat.edit-send`, the server immediately broadcasts `timeline_reset`
+      // containing the truncated transcript and the new user item. For normal
+      // sends, insert the optimistic item with the matching `clientMessageId`
+      // so the server's `timeline_upsert` updates it in place without flicker.
+      if (!editingAnchorId) {
+        addLocalItem(userItem, targetSessionId);
+      }
       onSessionProcessing?.(targetSessionId, { statusText: null, canInterrupt: true });
       setIsUserScrolledUp(false);
       setTimeout(() => scrollToBottom(), 100);
@@ -1079,7 +1096,7 @@ export function useChatComposerState({
       readyAttachments,
       forgetUploads,
       setInput,
-      addMessage,
+      addLocalItem,
       setIsUserScrolledUp,
       slashCommands,
       t,
@@ -1178,7 +1195,7 @@ export function useChatComposerState({
       }
     } catch (error) {
       if (sessionKeyRef.current !== targetSessionId) return;
-      addMessage({ type: 'error', content: error instanceof Error ? error.message : String(error), timestamp: new Date() });
+      addLocalItem({ id: createLocalItemId('local'), kind: 'error', content: error instanceof Error ? error.message : String(error), timestamp: new Date().toISOString() });
       if (action === 'send') {
         setInput(previous => !previous || previous === entry.content ? entry.content : `${previous}\n${entry.content}`);
         const files = entry.attachments.map(descriptor => {
@@ -1189,7 +1206,7 @@ export function useChatComposerState({
         setAttachedFiles(previous => [...previous, ...files]);
       }
     }
-  }, [mutateNativeMessage, setInput, addMessage, sessionKey]);
+  }, [mutateNativeMessage, setInput, addLocalItem, sessionKey]);
 
   const deleteQueuedDraft = useCallback(() => {
     if (steeringInFlightRef.current) return;
@@ -1406,7 +1423,7 @@ export function useChatComposerState({
 
   const handleAbortSession = useCallback(() => {
     if (!canAbortSession) {
-      addMessage({ type: 'error', content: 'This task belongs to an external CLI. Stop it in the terminal that started it.', timestamp: new Date() });
+      addLocalItem({ id: createLocalItemId('local'), kind: 'error', content: 'This task belongs to an external CLI. Stop it in the terminal that started it.', timestamp: new Date().toISOString() });
       return;
     }
 
@@ -1422,7 +1439,7 @@ export function useChatComposerState({
       type: 'chat.abort',
       sessionId: targetSessionId,
     });
-  }, [addMessage, canAbortSession, currentSessionId, selectedSession?.id, sendMessage]);
+  }, [addLocalItem, canAbortSession, currentSessionId, selectedSession?.id, sendMessage]);
 
   const handleGrantToolPermission = useCallback(
     (suggestion: { entry: string; toolName: string }) => {
@@ -1475,11 +1492,11 @@ export function useChatComposerState({
   );
 
   /** Loads an already-sent message back into the composer to be replaced. */
-  const beginEditMessage = useCallback((message: ChatMessage) => {
-    if (!message.transcriptAnchorId) return;
-    setEditingAnchorId(message.transcriptAnchorId);
-    setInput(message.content || '');
-    inputValueRef.current = message.content || '';
+  const beginEditMessage = useCallback((item: TimelineItem) => {
+    if (!item.editAnchorId) return;
+    setEditingAnchorId(item.editAnchorId);
+    setInput(item.content || '');
+    inputValueRef.current = item.content || '';
     textareaRef.current?.focus();
   }, [setInput]);
 

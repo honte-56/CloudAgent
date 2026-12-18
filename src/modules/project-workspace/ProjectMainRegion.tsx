@@ -19,7 +19,6 @@ function ProjectMainRegion({
     setSidebarOpen,
     isLoadingProjects,
     openSettings,
-    externalMessageUpdate,
     newSessionTrigger,
     registerOptimisticSession,
     handleProjectSelect,
@@ -63,7 +62,6 @@ function ProjectMainRegion({
       onNavigateToSession={handleNavigateToSession}
       onSessionEstablished={handleSessionEstablished}
       onShowSettings={openSettings}
-      externalMessageUpdate={externalMessageUpdate}
       newSessionTrigger={newSessionTrigger}
       onProjectSelect={handleProjectSelect}
       onProjectsRefresh={handleProjectsRefresh}

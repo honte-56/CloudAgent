@@ -2,6 +2,8 @@ import { retainAttachmentUploads } from '@/modules/assets/index.js';
 import { resolveProjectGithubAuthentication } from '@/modules/github-auth/index.js';
 import { isDeepStrictEqual } from 'node:util';
 import { sessionsDb, sessionDraftsDb } from '@/modules/database/index.js';
+import { chatRunRegistry } from '@/modules/websocket/index.js';
+import { isImageAttachmentDescriptor } from '@/shared/index.js';
 import { AppError, filterChatAttachments, isProviderAllowedInGuestInstance, prependRuntimeInstructions } from '@/shared/utils.js';
 
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
@@ -148,7 +150,14 @@ export function createProviderRuntimeService(
     getExecutionOwner: (sessionId: string) => dependencies.execution.get(sessionId),
 
     /** Used by Providers' authenticated HTTP route to confirm delivery to an active turn. */
-    async steer(sessionId: string, content: string, attachments: unknown[] = [], queuedUserId?: number, requestingUserId?: number): Promise<void> {
+    async steer(
+      sessionId: string,
+      content: string,
+      attachments: unknown[] = [],
+      queuedUserId?: number,
+      requestingUserId?: number,
+      clientMessageId?: string,
+    ): Promise<void> {
       const session = sessionsDb.getSessionById(sessionId);
       if (!session) throw new AppError('Session not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
       if (dependencies.execution.get(sessionId)?.kind === 'terminal') {
@@ -179,7 +188,22 @@ export function createProviderRuntimeService(
           if (owner?.kind === 'chat') await dependencies.execution.stop(sessionId, owner.id);
           await dependencies.startResumedTurn(sessionId, content, verified, requestingUserId ?? queuedUserId ?? null);
         } else {
-          await runtime.steer(sessionId, content, verified);
+          // Record the user turn BEFORE steering so its timeline position always
+          // precedes fast provider replies; roll it back if steer throws.
+          const recorded = (content.trim() || verified.length > 0)
+            ? chatRunRegistry.recordUserTurn(sessionId, {
+              id: clientMessageId,
+              content,
+              images: verified.filter(isImageAttachmentDescriptor),
+              files: verified.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
+            })
+            : null;
+          try {
+            await runtime.steer(sessionId, content, verified);
+          } catch (steerError) {
+            if (recorded) chatRunRegistry.rollbackUserTurn(sessionId, recorded.item.id);
+            throw steerError;
+          }
         }
       }
       catch (error) {

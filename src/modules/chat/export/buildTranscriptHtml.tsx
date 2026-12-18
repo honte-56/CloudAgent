@@ -1,10 +1,10 @@
 import { createElement } from 'react';
 
-import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types';
+import type { DiffLine, LLMProvider, Project, TimelineItem } from '@/shared/types';
 import { TranscriptExportDocument } from '@/modules/chat/export/TranscriptExportDocument';
 
 type BuildTranscriptHtmlInput = {
-  messages: ChatMessage[];
+  items: TimelineItem[];
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
   provider: LLMProvider | string;
   selectedProject?: Project | null;
@@ -65,7 +65,7 @@ export async function buildTranscriptHtml(input: BuildTranscriptHtmlInput): Prom
 
   const body = renderToStaticMarkup(
     createElement(TranscriptExportDocument, {
-      messages: input.messages,
+      items: input.items,
       createDiff: input.createDiff,
       provider: input.provider,
       selectedProject: input.selectedProject,
@@ -76,7 +76,7 @@ export async function buildTranscriptHtml(input: BuildTranscriptHtmlInput): Prom
   const title = escapeHtml(input.sessionTitle);
   const isDark = document.documentElement.classList.contains('dark');
   const exportedAt = escapeHtml(input.exportedAt.toLocaleString());
-  const messageCount = input.messages.length;
+  const messageCount = input.items.length;
 
   return `<!DOCTYPE html>
 <html lang="en" class="${isDark ? 'dark' : ''}">

@@ -62,8 +62,7 @@
     "start": "npm run build && npm run server",
     "release": "./release.sh",
     "prepublishOnly": "npm run build",
-    "postinstall": "node scripts/fix-node-pty.js",
-    "prepare": "husky"
+    "postinstall": "node scripts/fix-node-pty.js"
   },
   "build": {
     "appId": "ai.cloudcli.desktop",
@@ -155,6 +154,7 @@
     "@codemirror/merge": "^6.11.1",
     "@codemirror/theme-one-dark": "^6.1.2",
     "@iarna/toml": "^2.2.5",
+    "@legendapp/list": "^3.9.4",
     "@octokit/rest": "^22.0.0",
     "@openai/codex-sdk": "^0.166.0",
     "@opencode-ai/sdk": "^1.19.5",
@@ -254,10 +254,6 @@
     "typescript": "^5.9.3",
     "vite": "^7.0.4",
     "vitest": "^3.2.7"
-  },
-  "lint-staged": {
-    "src/**/*.{ts,tsx,js,jsx}": "oxlint",
-    "server/**/*.{js,ts}": "oxlint"
   },
   "optionalDependencies": {
     "@nut-tree-fork/nut-js": "^4.2.6",

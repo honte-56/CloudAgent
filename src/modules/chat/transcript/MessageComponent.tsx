@@ -1,11 +1,22 @@
-import { MessageForkButton } from '@/modules/chat/transcript/MessageForkButton';
-import { memo, useMemo, useRef } from 'react';
+import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PencilIcon } from 'lucide-react';
 
-import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,Project } from '@/shared/types';
-import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
-import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, shouldHideToolResult } from '@/modules/chat/tools';
+import type {
+  DiffLine,
+  LLMProvider,
+  Project,
+  TimelineItem,
+} from '@/shared/types';
+import { isSubagentToolItem } from '@/modules/chat/utils/timelineRows';
+import { formatUsageLimitText } from '@/modules/chat/utils/chatFormatting';
+import {
+  SubagentPanel,
+  ToolErrorDisplay,
+  ToolRenderer,
+  WorkflowPanel,
+  shouldHideToolResult,
+} from '@/modules/chat/tools';
 import { LLMProviderLogo } from '@/shared/ui';
 import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/modules/chat/transcript/Reasoning';
 import ChatMessageImages from '@/modules/chat/transcript/ChatMessageImages';
@@ -13,121 +24,116 @@ import ChatMessageFiles from '@/modules/chat/transcript/ChatMessageFiles';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
 import MessageCopyControl from '@/modules/chat/transcript/MessageCopyControl';
+import { MessageForkButton } from '@/modules/chat/transcript/MessageForkButton';
 import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
 
 type MessageComponentProps = {
-  message: ChatMessage;
-  prevMessage: ChatMessage | null;
+  item: TimelineItem;
+  prevItem: TimelineItem | null;
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
-  onShowSettings?: () => void;
-  onGrantToolPermission?: (suggestion: ClaudePermissionSuggestion) => PermissionGrantResult | null | undefined;
   showRawParameters?: boolean;
   showThinking?: boolean;
   selectedProject?: Project | null;
   provider: LLMProvider | string;
-  /**
-   * Loads this message back into the composer to be replaced. Absent when the
-   * provider cannot re-run a conversation from a chosen point, which is what
-   * hides the affordance rather than showing one that would fail.
-   */
-  onEditMessage?: (message: ChatMessage) => void;
-  /**
-   * Branches the conversation into a new session ending at this message.
-   * Absent when the provider cannot copy a transcript prefix.
-   */
-  onForkFromMessage?: (message: ChatMessage) => void | Promise<void>;
+  onEditItem?: (item: TimelineItem) => void;
+  onForkFromItem?: (item: TimelineItem) => void | Promise<void>;
 };
 
-const COPY_HIDDEN_TOOL_NAMES = new Set(['Bash', 'Edit', 'Write', 'ApplyPatch']);
+function isSameVisualGroup(prev: TimelineItem | null, current: TimelineItem): boolean {
+  if (!prev) return false;
+  if (prev.kind === current.kind) {
+    return current.kind === 'assistant'
+      || current.kind === 'user'
+      || current.kind === 'tool'
+      || current.kind === 'error';
+  }
+  // Thinking, tool, and assistant rows in the same assistant turn share one header.
+  const assistantFamily = (kind: TimelineItem['kind']) => kind === 'assistant' || kind === 'thinking' || kind === 'tool';
+  return assistantFamily(prev.kind) && assistantFamily(current.kind);
+}
 
 /**
- * Rendered by chat's ChatMessagesPane and ToolGroupContainer to draw one
- * transcript entry — user turn, assistant turn, or a tool call and its result.
+ * Used by MessagesTimeline, ToolGroupContainer, TaskProgressPanel, and
+ * TranscriptExportDocument to render one canonical `TimelineItem`.
  */
-const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, showRawParameters, showThinking, selectedProject, provider, onEditMessage, onForkFromMessage }: MessageComponentProps) => {
+const MessageComponent = memo(({
+  item,
+  prevItem,
+  createDiff,
+  onFileOpen,
+  showRawParameters,
+  showThinking,
+  selectedProject,
+  provider,
+  onEditItem,
+  onForkFromItem,
+}: MessageComponentProps) => {
   const { t } = useTranslation('chat');
-  const isGrouped = prevMessage && prevMessage.type === message.type &&
-    ((prevMessage.type === 'assistant') ||
-      (prevMessage.type === 'user') ||
-      (prevMessage.type === 'tool') ||
-      (prevMessage.type === 'error'));
-  const messageRef = useRef<HTMLDivElement | null>(null);
-  const userCopyContent = String(message.content || '');
-  const formattedMessageContent = useMemo(
-    () => {
-      const content = formatUsageLimitText(String(message.content || ''));
-      return provider === 'codex' && message.type === 'assistant' && !message.isThinking
-        ? stripProposedPlanEnvelope(content)
-        : content;
-    },
-    [message.content, message.isThinking, message.type, provider]
-  );
-  const assistantCopyContent = message.isToolUse
-    ? String(message.displayText || message.content || '')
-    : formattedMessageContent;
-  const isCommandOrFileEditToolResponse = Boolean(
-    message.isToolUse && COPY_HIDDEN_TOOL_NAMES.has(String(message.toolName || ''))
-  );
-  // Copy and speak are affordances for a live conversation. In an exported
-  // document there is nothing to click, and rendering them statically would
-  // also pull in browser-only voice state that a document render has no
-  // provider for.
+  const isGrouped = isSameVisualGroup(prevItem, item);
   const isExporting = useIsExportingTranscript();
-  const shouldShowUserCopyControl = !isExporting && message.type === 'user' && userCopyContent.trim().length > 0;
-  const shouldShowAssistantCopyControl = !isExporting &&
-    message.type === 'assistant' &&
-    assistantCopyContent.trim().length > 0 &&
-    !isCommandOrFileEditToolResponse &&
-    !message.isThinking;
 
+  const userCopyContent = String(item.content || '');
+  const formattedContent = useMemo(
+    () => formatUsageLimitText(String(item.content || '')),
+    [item.content],
+  );
+  const shouldShowUserCopyControl = !isExporting && item.kind === 'user' && userCopyContent.trim().length > 0;
+  const shouldShowAssistantCopyControl = !isExporting
+    && item.kind === 'assistant'
+    && formattedContent.trim().length > 0;
+  const serializedRawToolInput = useMemo(() => {
+    if (!showRawParameters || item.kind !== 'tool' || item.toolInput === undefined) return undefined;
+    if (typeof item.toolInput === 'string') return item.toolInput;
+    try {
+      return JSON.stringify(item.toolInput, null, 2);
+    } catch {
+      return String(item.toolInput);
+    }
+  }, [item.kind, item.toolInput, showRawParameters]);
 
-  const formattedTime = useMemo(() => new Date(message.timestamp).toLocaleTimeString(), [message.timestamp]);
-  const shouldHideThinkingMessage = Boolean(message.isThinking && !showThinking);
+  const formattedTime = useMemo(() => new Date(item.timestamp).toLocaleTimeString(), [item.timestamp]);
 
-  if (shouldHideThinkingMessage) {
+  if (item.kind === 'thinking' && !showThinking) {
     return null;
   }
 
   return (
     <div
-      ref={messageRef}
-      data-message-timestamp={message.timestamp || undefined}
-      className={`chat-message ${message.type} ${isGrouped ? 'grouped' : ''} ${message.type === 'user' ? 'flex justify-end px-3 sm:px-0' : 'px-3 sm:px-0'}`}
+      data-item-id={item.id}
+      data-message-timestamp={item.timestamp || undefined}
+      className={`chat-message ${item.kind} ${isGrouped ? 'grouped' : ''} ${item.kind === 'user' ? 'flex justify-end px-3 sm:px-0' : 'px-3 sm:px-0'}`}
     >
-      {message.type === 'user' ? (
-        /* User turn on the right: claude.ai-style attachment cards above the bubble */
+      {item.kind === 'user' ? (
         <div className="flex w-full items-end justify-end sm:w-auto sm:max-w-[85%] md:max-w-md lg:max-w-lg xl:max-w-xl">
           <div className="flex min-w-0 flex-1 flex-col items-end gap-2 sm:flex-initial">
-            {message.images && message.images.length > 0 && (
+            {item.images && item.images.length > 0 && (
               <ChatMessageImages
-                images={message.images}
+                images={item.images}
                 projectId={selectedProject?.projectId}
               />
             )}
-            {message.files && message.files.length > 0 && (
-              <ChatMessageFiles files={message.files} />
+            {item.files && item.files.length > 0 && (
+              <ChatMessageFiles files={item.files} />
             )}
-            {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
-              // The user's turn is the one tonal-accent surface in the transcript,
-              // so the conversation reads at a glance without avatars.
+            {userCopyContent.trim().length > 0 || (!item.images?.length && !item.files?.length) ? (
               <div className="squircle group max-w-full rounded-3xl rounded-br-lg bg-primary-container px-4 py-2.5 text-primary-container-foreground [--tw-prose-body:hsl(var(--primary-container-foreground))] [--tw-prose-invert-body:hsl(var(--primary-container-foreground))]">
                 <div dir="auto" className="break-words font-serif text-sm">
                   <Markdown
                     breaks
                     className="prose prose-sm max-w-none font-serif dark:prose-invert"
                   >
-                    {message.content}
+                    {item.content}
                   </Markdown>
                 </div>
                 <div className="mt-1 flex items-center justify-end gap-1 text-xs opacity-70">
-                  {onEditMessage && message.transcriptAnchorId && (
+                  {onEditItem && item.editAnchorId && (
                     <button
                       type="button"
-                      onClick={() => onEditMessage(message)}
+                      onClick={() => onEditItem(item)}
                       title={t('message.editAndResend')}
                       aria-label={t('message.editAndResend')}
                       className="rounded-full p-1 opacity-0 transition-opacity hover:bg-foreground/[0.08] focus-visible:opacity-100 group-hover:opacity-100"
@@ -135,7 +141,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                       <PencilIcon className="h-3.5 w-3.5" />
                     </button>
                   )}
-                  {!isExporting && onForkFromMessage && <MessageForkButton message={message} onFork={onForkFromMessage} />}
+                  {!isExporting && onForkFromItem && <MessageForkButton item={item} onFork={onForkFromItem} />}
                   {shouldShowUserCopyControl && (
                     <MessageCopyControl content={userCopyContent} messageType="user" />
                   )}
@@ -143,64 +149,62 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 </div>
               </div>
             ) : (
-              /* Attachment-only turn: no text bubble, but the timestamp still shows */
               <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
-                {!isExporting && onForkFromMessage && <MessageForkButton message={message} onFork={onForkFromMessage} />}
+                {!isExporting && onForkFromItem && <MessageForkButton item={item} onFork={onForkFromItem} />}
                 <span>{formattedTime}</span>
               </div>
             )}
           </div>
         </div>
-      ) : message.compact ? (
-        /* A compaction: one row, its numbers, and its summary folded into it */
+      ) : item.kind === 'compact' ? (
         <div className="w-full">
           <div className="flex items-center gap-2 py-0.5">
             <span
               className={`inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full ${
-                message.compact.phase === 'running'
+                item.compact?.phase === 'running'
                   ? 'animate-pulse bg-amber-400 dark:bg-amber-500'
-                  : message.compact.phase === 'failed'
+                  : item.compact?.phase === 'failed'
                     ? 'bg-red-400 dark:bg-red-500'
                     : 'bg-gray-400 dark:bg-gray-500'
               }`}
             />
             <span className="text-xs text-muted-foreground">
-              {message.content || t('chat:misc.compacted', 'Compacted')}
+              {item.content || t('chat:misc.compacted', 'Compacted')}
             </span>
           </div>
-          {message.compactSummary && (
+          {item.compactSummary && (
             <details className="ml-3.5 mt-0.5">
               <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
                 {t('chat:misc.compactionSummary', 'full summary')}
               </summary>
               <div className="mt-1">
                 <Markdown className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert">
-                  {message.compactSummary}
+                  {item.compactSummary}
                 </Markdown>
               </div>
             </details>
           )}
         </div>
-      ) : message.isTaskNotification ? (
-        /* Compact task notification on the left */
+      ) : item.isTaskNotification ? (
         <div className="w-full">
           <div className="flex items-center gap-2 py-0.5">
-            <span className={`inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full ${message.taskNotificationStatus === 'completed' ? 'bg-green-400 dark:bg-green-500' : 'bg-amber-400 dark:bg-amber-500'}`} />
-            <span className="text-xs text-muted-foreground">{message.content}</span>
+            <span
+              className={`inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full ${
+                item.taskNotificationStatus === 'completed'
+                  ? 'bg-green-400 dark:bg-green-500'
+                  : 'bg-amber-400 dark:bg-amber-500'
+              }`}
+            />
+            <span className="text-xs text-muted-foreground">{item.content}</span>
           </div>
         </div>
       ) : (
-        /* Claude/Error/Tool messages on the left */
         <div className="w-full">
           {!isGrouped && (
             <div className="mb-2 flex items-center space-x-3">
-              {message.type === 'error' ? (
+              {item.kind === 'error' ? (
                 <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-destructive text-sm font-semibold text-destructive-foreground">
                   !
-                </div>
-              ) : message.type === 'tool' ? (
-                <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-muted text-sm">
-                  🔧
                 </div>
               ) : (
                 <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-muted p-1.5 text-sm text-foreground">
@@ -208,103 +212,90 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 </div>
               )}
               <div className="text-sm font-semibold text-foreground">
-                {message.type === 'error'
+                {item.kind === 'error'
                   ? t('messageTypes.error')
-                  : message.type === 'tool'
-                    ? t('messageTypes.tool')
-                    : (provider === 'cursor'
-                        ? t('messageTypes.cursor')
-                        : provider === 'codex'
-                          ? t('messageTypes.codex')
-                          : provider === 'opencode'
-                              ? t('messageTypes.opencode', { defaultValue: 'OpenCode' })
-                              : provider === 'antigravity'
-                                  ? t('messageTypes.antigravity', { defaultValue: 'Antigravity' })
-                                  : t('messageTypes.claude'))}
+                  : (provider === 'cursor'
+                    ? t('messageTypes.cursor')
+                    : provider === 'codex'
+                      ? t('messageTypes.codex')
+                      : provider === 'opencode'
+                        ? t('messageTypes.opencode', { defaultValue: 'OpenCode' })
+                        : provider === 'antigravity'
+                          ? t('messageTypes.antigravity', { defaultValue: 'Antigravity' })
+                          : t('messageTypes.claude'))}
               </div>
             </div>
           )}
 
           <div className="w-full">
-
-            {message.isToolUse && message.toolName === 'Workflow' ? (
-              /* A workflow launch owns its whole card too. The anchor is what
-                 the background-tasks strip scrolls to. */
-              <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
+            {item.kind === 'tool' && item.toolName === 'Workflow' ? (
+              <div id={`tool-result-${item.toolId}`} className="scroll-mt-4">
                 <WorkflowPanel
-                  toolInput={message.toolInput}
-                  toolResult={message.toolResult}
-                  workflow={message.workflow}
-                  taskStatus={message.taskStatus}
+                  toolInput={item.toolInput}
+                  toolResult={item.toolResult}
+                  workflow={item.workflow}
+                  taskStatus={item.taskStatus}
                   onFileOpen={onFileOpen}
                   createDiff={createDiff}
                   selectedProject={selectedProject}
                 />
               </div>
-            ) : message.isSubagentContainer ? (
-              /* A spawned agent owns its whole card — header, timeline and
-                 result — so it never goes through the tool input/result pair. */
-              <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
+            ) : isSubagentToolItem(item) ? (
+              <div id={`tool-result-${item.toolId}`} className="scroll-mt-4">
                 <SubagentPanel
-                  toolInput={message.toolInput}
-                  toolResult={message.toolResult}
-                  subagent={message.subagent}
-                  taskStatus={message.taskStatus}
-                  activity={message.subagentActivity}
+                  toolInput={item.toolInput}
+                  toolResult={item.toolResult}
+                  subagent={item.subagent}
+                  taskStatus={item.taskStatus}
+                  activity={item.subagentActivity}
                   onFileOpen={onFileOpen}
                   createDiff={createDiff}
                   selectedProject={selectedProject}
                 />
               </div>
-            ) : message.isToolUse ? (
+            ) : item.kind === 'tool' ? (
               <>
-                <div className="flex flex-col">
+                {item.displayText && (
                   <div className="flex flex-col">
                     <Markdown className="prose prose-sm max-w-none font-serif dark:prose-invert">
-                      {String(message.displayText || '')}
+                      {item.displayText}
                     </Markdown>
                   </div>
-                </div>
+                )}
 
-                {message.toolInput && (
-                  // Bash draws its output inside this row rather than in the
-                  // result section below, so for a backgrounded command this is
-                  // the row the background-tasks strip scrolls to.
-                  <div id={message.toolName === 'Bash' ? `tool-result-${message.toolId}` : undefined} className="scroll-mt-4">
+                {item.toolInput !== undefined && (
+                  <div id={item.toolName === 'Bash' ? `tool-result-${item.toolId}` : undefined} className="scroll-mt-4">
                     <ToolRenderer
-                      toolName={message.toolName || 'UnknownTool'}
-                      toolInput={message.toolInput}
-                      toolResult={message.toolResult}
-                      toolId={message.toolId}
+                      toolName={item.toolName || 'UnknownTool'}
+                      toolInput={item.toolInput}
+                      toolResult={item.toolResult}
+                      toolId={item.toolId}
                       mode="input"
                       onFileOpen={onFileOpen}
                       createDiff={createDiff}
                       selectedProject={selectedProject}
                       showRawParameters={showRawParameters}
-                      rawToolInput={typeof message.toolInput === 'string' ? message.toolInput : undefined}
-                      toolStatus={message.toolStatus}
+                      rawToolInput={serializedRawToolInput}
+                      toolStatus={item.toolStatus}
                     />
                   </div>
                 )}
 
-                {/* Tool Result Section — Bash renders its output inside the command row above. */}
-                {message.toolResult && message.toolName !== 'Bash' && !shouldHideToolResult(message.toolName || 'UnknownTool', message.toolResult) && (
-                  message.toolResult.isError ? (
-                    // Error results — collapsed red row that expands to the content
-                    <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
+                {item.toolResult && item.toolName !== 'Bash' && !shouldHideToolResult(item.toolName || 'UnknownTool', item.toolResult) && (
+                  item.toolResult.isError ? (
+                    <div id={`tool-result-${item.toolId}`} className="scroll-mt-4">
                       <ToolErrorDisplay
                         label={t('messageTypes.error')}
-                        content={String(message.toolResult.content || '')}
+                        content={String(item.toolResult.content || '')}
                       />
                     </div>
                   ) : (
-                    // Non-error results - route through ToolRenderer (single source of truth)
-                    <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
+                    <div id={`tool-result-${item.toolId}`} className="scroll-mt-4">
                       <ToolRenderer
-                        toolName={message.toolName || 'UnknownTool'}
-                        toolInput={message.toolInput}
-                        toolResult={message.toolResult}
-                        toolId={message.toolId}
+                        toolName={item.toolName || 'UnknownTool'}
+                        toolInput={item.toolInput}
+                        toolResult={item.toolResult}
+                        toolId={item.toolId}
                         mode="result"
                         onFileOpen={onFileOpen}
                         createDiff={createDiff}
@@ -314,52 +305,31 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   )
                 )}
               </>
-            ) : message.isThinking ? (
-              /* Thinking messages — Reasoning component (ai-elements pattern) */
+            ) : item.kind === 'thinking' ? (
               <Reasoning defaultOpen={isExporting}>
                 <ReasoningTrigger />
                 <ReasoningContent>
                   <Markdown className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert">
-                    {message.content}
+                    {item.content}
                   </Markdown>
                   {!isExporting && (
                     <div className="mt-3 flex items-center text-[11px]">
-                      <MessageCopyControl content={String(message.content || '')} messageType="assistant" />
+                      <MessageCopyControl content={String(item.content || '')} messageType="assistant" />
                     </div>
                   )}
                 </ReasoningContent>
               </Reasoning>
             ) : (
               <div dir="auto" className="text-sm text-foreground/80">
-                {/* Reasoning accordion */}
-                {showThinking && message.reasoning && (
-                  <Reasoning className="mb-3" defaultOpen={false}>
-                    <ReasoningTrigger />
-                    <ReasoningContent>
-                      <div className="whitespace-pre-wrap">
-                        {message.reasoning}
-                      </div>
-                    </ReasoningContent>
-                  </Reasoning>
-                )}
-
                 {(() => {
-                  const content = formattedMessageContent;
-
-                  // Detect if content is pure JSON (starts with { or [)
-                  const trimmedContent = content.trim();
-                  if ((trimmedContent.startsWith('{') || trimmedContent.startsWith('[')) &&
-                    (trimmedContent.endsWith('}') || trimmedContent.endsWith(']'))) {
+                  const content = formattedContent;
+                  const trimmed = content.trim();
+                  if ((trimmed.startsWith('{') || trimmed.startsWith('[')) && (trimmed.endsWith('}') || trimmed.endsWith(']'))) {
                     try {
-                      const parsed = JSON.parse(trimmedContent);
-                      const formatted = JSON.stringify(parsed, null, 2);
-
+                      const formatted = JSON.stringify(JSON.parse(trimmed), null, 2);
                       return (
                         <div className="my-2">
                           <div className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
-                            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                            </svg>
                             <span className="font-medium">{t('json.response')}</span>
                           </div>
                           <div className="overflow-hidden rounded-lg border border-border bg-muted">
@@ -372,48 +342,39 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                         </div>
                       );
                     } catch {
-                      // Not valid JSON, fall through to normal rendering
+                      // Not valid JSON; render as markdown/text below.
                     }
                   }
 
-                  // Normal rendering for non-JSON content
-                  // One component for both states on purpose: swapping element
-                  // types here remounted the whole reply the instant it finished.
-                  return message.type === 'assistant' ? (
+                  return item.kind === 'assistant' ? (
                     <StreamingMarkdown
                       content={content}
-                      isStreaming={Boolean(message.isStreaming)}
+                      isStreaming={Boolean(item.isStreaming)}
                       className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
                     />
                   ) : (
-                    <div className="whitespace-pre-wrap">
-                      {content}
-                    </div>
+                    <div className="whitespace-pre-wrap">{content}</div>
                   );
                 })()}
               </div>
             )}
 
-            {/* Outside the branches on purpose: a provider can cite memory on a
-                plain reply or on the plan card it turned that reply into. */}
-            {Array.isArray(message.memoryCitations) && message.memoryCitations.length > 0 && (
-              <MemoryCitations citations={message.memoryCitations} />
+            {Array.isArray(item.memoryCitations) && item.memoryCitations.length > 0 && (
+              <MemoryCitations citations={item.memoryCitations} />
             )}
 
             {(shouldShowAssistantCopyControl || !isGrouped) && (
               <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-muted-foreground/70">
                 {shouldShowAssistantCopyControl && (
-                  <MessageCopyControl content={assistantCopyContent} messageType="assistant" />
+                  <MessageCopyControl content={formattedContent} messageType="assistant" />
                 )}
                 {shouldShowAssistantCopyControl && (
-                  <MessageSpeakControl content={assistantCopyContent} />
+                  <MessageSpeakControl content={formattedContent} />
                 )}
-                {shouldShowAssistantCopyControl && onForkFromMessage && <MessageForkButton message={message} onFork={onForkFromMessage} />}
-                {/* Which model actually answered, as the provider recorded it
-                    on this row. Provenance rather than an affordance, so unlike
-                    copy and speak it is not gated on the copy control, and an
-                    exported transcript keeps it wherever the footer renders. */}
-                <MessageModelLabel model={message.model} />
+                {shouldShowAssistantCopyControl && onForkFromItem && (
+                  <MessageForkButton item={item} onFork={onForkFromItem} />
+                )}
+                <MessageModelLabel model={item.model} />
                 {!isGrouped && <span>{formattedTime}</span>}
               </div>
             )}
@@ -425,4 +386,3 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
 });
 
 export default MessageComponent;
-

@@ -59,7 +59,7 @@ const renderComposer = (selectedSession: ProjectSession | null) => renderHook(
     tokenBudget: null,
     sendMessage: () => undefined,
     scrollToBottom: () => undefined,
-    addMessage: () => undefined,
+    addLocalItem: () => undefined,
     setIsUserScrolledUp: () => undefined,
     setPendingPermissionRequests: () => undefined,
   }),

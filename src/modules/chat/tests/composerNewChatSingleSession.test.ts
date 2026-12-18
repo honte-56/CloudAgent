@@ -6,7 +6,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 import '@/modules/i18n';
 import { api } from '@/shared/api';
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
-import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
+import { useTimelineStore } from '@/modules/chat/hooks/useTimelineStore';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
 
@@ -70,7 +70,7 @@ const renderComposer = (initialSession: ProjectSession | null) => {
       sendMessage: (message) => { sent.push(message as { type: string }); },
       onSessionEstablished: (sessionId) => { established.push(sessionId); },
       scrollToBottom: () => undefined,
-      addMessage: () => undefined,
+      addLocalItem: () => undefined,
       setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
     }),
@@ -219,11 +219,11 @@ test.each(['accepted', 'rejected'])('new-chat navigation preserves first-message
   let reject!: (error: Error) => void;
   const send = vi.fn(() => new Promise<void>((resolve, fail) => { acknowledge = resolve; reject = fail; }));
   const noop = () => {};
-  const statusRef = { current: new Map() }, seqRef = { current: new Map() };
+  const statusRef = { current: new Map() };
   let navigate!: (sessionId: string) => void;
   const view = renderHook(({ session }: { session: ProjectSession | null }) => {
-    const store = useSessionStore();
-    const transcript = useChatSessionState({ isActive: true, selectedProject: PROJECT, selectedSession: session, ws: null, sendMessage: noop,  statusCheckSentAtRef: statusRef, lastSeqRef: seqRef, sessionStore: store });
+    const store = useTimelineStore();
+    const transcript = useChatSessionState({ isActive: true, selectedProject: PROJECT, selectedSession: session, ws: null, sendMessage: noop, statusCheckSentAtRef: statusRef, timelineStore: store });
     const composer = useChatComposerState({
     selectedProject: PROJECT, selectedSession: session, currentSessionId: session?.id ?? null,
     provider: 'codex', permissionMode: 'default', cyclePermissionMode: () => undefined,
@@ -231,7 +231,7 @@ test.each(['accepted', 'rejected'])('new-chat navigation preserves first-message
     currentProviderModel: 'test-model', currentProviderEffort: 'medium', isLoading: false,
     canAbortSession: false, tokenBudget: null, sendMessage: send,
     onSessionEstablished: id => navigate(id), scrollToBottom: () => undefined,
-    addMessage: transcript.addMessage, setIsUserScrolledUp: () => undefined, setPendingPermissionRequests: () => undefined,
+    addLocalItem: transcript.addLocalItem, setIsUserScrolledUp: () => undefined, setPendingPermissionRequests: () => undefined,
     });
     return { ...composer, transcript };
   }, { initialProps: { session: null as ProjectSession | null } });
@@ -251,9 +251,9 @@ test.each(['accepted', 'rejected'])('new-chat navigation preserves first-message
   assert.equal(view.result.current.isSending, false);
   if (outcome === 'accepted') {
     assert.equal(view.result.current.input, '');
-    assert.equal(view.result.current.transcript.chatMessages[0]?.content, 'Keep this first message visible');
+    assert.equal(view.result.current.transcript.timelineItems[0]?.content, 'Keep this first message visible');
   } else {
     assert.equal(view.result.current.input, 'Keep this first message visible');
-    assert.equal(view.result.current.transcript.chatMessages[0]?.type, 'error');
+    assert.equal(view.result.current.transcript.timelineItems[0]?.kind, 'error');
   }
 });

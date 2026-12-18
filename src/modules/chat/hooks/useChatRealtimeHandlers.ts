@@ -1,356 +1,186 @@
 import { useEffect, useRef } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
-import type { ServerEvent,MarkSessionIdle,MarkSessionProcessing,PendingPermissionRequest,ProjectSession,LLMProvider,NormalizedMessage,GetSessionActivity,MarkSessionBackground } from '@/shared/types';
+import type {
+  GetSessionActivity,
+  MarkSessionBackground,
+  MarkSessionIdle,
+  MarkSessionProcessing,
+  PendingPermissionRequest,
+  ProjectSession,
+  ServerEvent,
+  TimelineItem,
+  TimelineSnapshot,
+} from '@/shared/types';
 import { showCompletionTitleIndicator } from '@/modules/chat/utils/pageTitleNotification';
 import { playChatCompletionSound, playNotificationSound } from '@/shared/utils';
-import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
-import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
-import { collectRunningBackgroundTasks, listRunningBackgroundLaunches, readBackgroundTaskId, readBackgroundTaskStatus } from '@/modules/chat/utils/backgroundTasks';
+import type { TimelineStore } from '@/modules/chat/hooks/useTimelineStore';
+import {
+  collectRunningBackgroundTasks,
+  listRunningBackgroundLaunches,
+  readBackgroundTaskId,
+  readBackgroundTaskStatus,
+} from '@/modules/chat/utils/backgroundTasks';
 
-const isActionablePermissionRequest = (request: { toolName?: unknown } | null | undefined): boolean => {
-  return request?.toolName !== 'ExitPlanMode' && request?.toolName !== 'exit_plan_mode';
-};
+const isActionablePermissionRequest = (request: { toolName?: unknown } | null | undefined): boolean =>
+  request?.toolName !== 'ExitPlanMode' && request?.toolName !== 'exit_plan_mode';
 
-const hasActionablePermissionRequests = (requests: Array<{ toolName?: unknown }> | null | undefined): boolean => {
-  return Array.isArray(requests) && requests.some((request) => isActionablePermissionRequest(request));
-};
+const hasActionablePermissionRequests = (requests: Array<{ toolName?: unknown }> | null | undefined): boolean =>
+  Array.isArray(requests) && requests.some((request) => isActionablePermissionRequest(request));
 
 type UseChatRealtimeHandlersArgs = {
   isActive: boolean;
   subscribe: (listener: (event: ServerEvent) => void) => () => void;
-  provider: LLMProvider;
   selectedSession: ProjectSession | null;
   currentSessionId: string | null;
   setTokenBudget: (budget: Record<string, unknown> | null) => void;
   pendingPermissionRequests: PendingPermissionRequest[];
   setPendingPermissionRequests: Dispatch<SetStateAction<PendingPermissionRequest[]>>;
-  /**
-   * Highest live `seq` observed per session. Essential for reconnect catch-up:
-   * `chat.subscribe` sends this value as `lastSeq` so the server replays only
-   * the events this client actually missed. Written here on every sequenced
-   * frame; read wherever a `chat.subscribe` is sent (session open, reconnect).
-   */
-  lastSeqRef: MutableRefObject<Map<string, number>>;
-  /** When each session's `chat.subscribe` was last sent; guards stale idle acks. */
   statusCheckSentAtRef: MutableRefObject<Map<string, number>>;
   onSessionProcessing?: MarkSessionProcessing;
   onSessionIdle?: MarkSessionIdle;
-  /** Reports the tasks a session still runs once its turn ends, so it reads as background work rather than idle. */
   onSessionBackground?: MarkSessionBackground;
   getSessionActivity?: GetSessionActivity;
   onWebSocketReconnect?: () => void;
-  requestLatestMessages: (sessionId: string, allowNetwork?: boolean) => Promise<void>;
-  sessionStore: SessionStore;
+  timelineStore: TimelineStore;
 };
 
-/* ------------------------------------------------------------------ */
-/*  Hook                                                              */
-/* ------------------------------------------------------------------ */
-
 /**
- * Routes server events into the session store and processing-state map.
+ * Routes server WebSocket events into `TimelineStore` and session activity/permission state.
  *
- * This is intentionally a thin reducer over the unified `kind`-based
- * protocol: every frame is keyed by the stable app session id, so there is
- * no session-id handoff, no provider branching, and no navigation here.
- * Sidebar events (`session_upserted`, `loading_progress`) are handled by
- * `useProjectsState`, not in this hook.
+ * Consumes the unified timeline protocol (`timeline_upsert`, `timeline_delta`,
+ * `timeline_reset`, `chat_subscribed`) without client-side replay buffering or
+ * dual-source reconciliation.
  */
 export function useChatRealtimeHandlers({
   isActive,
   subscribe,
-  provider,
   selectedSession,
   currentSessionId,
   setTokenBudget,
   pendingPermissionRequests,
   setPendingPermissionRequests,
-
-
-  lastSeqRef,
   statusCheckSentAtRef,
   onSessionProcessing,
   onSessionIdle,
   onSessionBackground,
   getSessionActivity,
   onWebSocketReconnect,
-  requestLatestMessages,
-  sessionStore,
+  timelineStore,
 }: UseChatRealtimeHandlersArgs) {
-  // Each session/item has its own pending snapshot; tab changes cannot mix or clear another stream.
-  const pendingStreams = useRef(new Map<string, NormalizedMessage>());
-  // Apply reconnect history as one batch, so old replay frames cannot flash after a newer answer.
-  const replayBuffers = useRef(new Map<string, ServerEvent[]>());
-  const streamFlushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const legacyStreams = useRef(new Map<string, string>());
-  const legacyStreamIds = useRef(new Map<string, string>());
-  // Session switches can send `chat.subscribe` before this effect has a chance
-  // to rebind the websocket listener. Read the visible session id from a ref
-  // so a fast `chat_subscribed` ack is matched against the current view, not
-  // the previous render's closed-over selection.
   const activeViewSessionIdRef = useRef<string | null>(selectedSession?.id || currentSessionId || null);
   activeViewSessionIdRef.current = selectedSession?.id || currentSessionId || null;
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
 
-  // Keep the latest pending-permission snapshot available to the websocket
-  // listener so back-to-back permission events can dedupe and re-arm the
-  // notification sound before React finishes a rerender.
   const pendingPermissionRequestsRef = useRef(pendingPermissionRequests);
-
-  useEffect(() => () => {
-    if (streamFlushTimer.current) clearTimeout(streamFlushTimer.current);
-    for (const snapshot of pendingStreams.current.values()) sessionStore.appendRealtime(snapshot.sessionId!, snapshot);
-    pendingStreams.current.clear();
-  }, [sessionStore]);
-
   useEffect(() => {
     pendingPermissionRequestsRef.current = pendingPermissionRequests;
   }, [pendingPermissionRequests]);
 
   useEffect(() => {
-    // What a session that has finished responding is left with: the tasks it
-    // launched that are still running, or nothing, which marks it idle. The
-    // store's records are what the transcript's cards fold their live status
-    // from, so this reads the same answer they draw.
     const reportRemainingBackgroundWork = (sid: string) => {
-      onSessionBackground?.(sid, collectRunningBackgroundTasks(normalizedToChatMessages(sessionStore.getMessages(sid))));
+      onSessionBackground?.(sid, collectRunningBackgroundTasks(timelineStore.getItems(sid)));
     };
 
-    const flushStreams = (sessionId?: string) => {
-      for (const [key, snapshot] of pendingStreams.current) {
-        if (!sessionId || snapshot.sessionId === sessionId) {
-          sessionStore.appendRealtime(snapshot.sessionId!, snapshot);
-          pendingStreams.current.delete(key);
-        }
-      }
-    };
-    const handleEvent = (msg: ServerEvent, replayFlush = false): void => {
-      if (!msg.kind) {
-        return;
-      }
+    const handleEvent = (msg: ServerEvent): void => {
+      if (!msg.kind) return;
 
       const activeViewSessionId = activeViewSessionIdRef.current;
       const sid = (typeof msg.sessionId === 'string' && msg.sessionId) || activeViewSessionId;
-
-      // Record replay progress for every sequenced live event.
-      if (!replayFlush && sid && typeof msg.seq === 'number') {
-        const known = lastSeqRef.current.get(sid) ?? 0;
-        if (msg.seq <= known) {
-          // A remounted view can hear a live suffix on an already-subscribed
-          // socket before its subscribe ack. The replay snapshot at that same
-          // sequence supplies the missing prefix and must still be accepted.
-          const key = typeof msg.messageKey === 'string' ? msg.messageKey : null;
-          const existing = key ? sessionStore.getMessages(sid).find(row => (row.messageKey || row.id) === key) : undefined;
-          const pending = key ? pendingStreams.current.get(`${sid}:${key}`) : undefined;
-          const canSeedStream = msg.isReplay && msg.kind === 'stream_delta' && msg.streamSnapshot === true && key
-            && existing?.kind !== 'text' && (existing?.seq ?? 0) <= msg.seq && (pending?.seq ?? 0) <= msg.seq;
-          if (!canSeedStream) return;
-        }
-        lastSeqRef.current.set(sid, Math.max(known, msg.seq));
-      }
-
-      if (!replayFlush && msg.isReplay && sid) {
-        const buffered = replayBuffers.current.get(sid) ?? [];
-        buffered.push(msg); replayBuffers.current.set(sid, buffered);
-        return;
-      }
 
       switch (msg.kind) {
         case 'websocket_reconnected':
           onWebSocketReconnect?.();
           return;
 
-        case 'history_truncated': {
-          // An already-sent message was replaced. Every client watching this
-          // session drops the superseded turns before the replacement streams
-          // in, so a second tab does not end up showing the question twice.
-          if (sid && typeof msg.anchorId === 'string') {
-            for (const [key, row] of pendingStreams.current) if (row.sessionId === sid) pendingStreams.current.delete(key);
-            sessionStore.truncateAt(sid, msg.anchorId);
-            if (sid === activeViewSessionId) void requestLatestMessages(sid, isActiveRef.current);
+        case 'timeline_upsert': {
+          if (!sid || !msg.item || typeof msg.item !== 'object') return;
+          const item = msg.item as TimelineItem;
+          const seq = typeof msg.seq === 'number' ? msg.seq : 0;
+          const revision = typeof msg.revision === 'number' ? msg.revision : 1;
+          timelineStore.applyUpsert(sid, item, seq, revision);
+          if (item.kind === 'tool' && getSessionActivity?.(sid)?.background) {
+            reportRemainingBackgroundWork(sid);
           }
           return;
         }
 
-        case 'chat_replay_complete': {
-          if (sid) {
-            const buffered = replayBuffers.current.get(sid) ?? [];
-            replayBuffers.current.delete(sid);
-            // The journal keeps one snapshot per growing item under the item's
-            // latest sequence, so a reply that started before a tool call is
-            // replayed after it. First delivery is the order the user saw.
-            const deliveryOrder = (event: ServerEvent) => (typeof event.firstSeq === 'number' ? event.firstSeq : event.seq) ?? 0;
-            for (const event of buffered.sort((a, b) => deliveryOrder(a) - deliveryOrder(b))) handleEvent(event, true);
+        case 'timeline_delta': {
+          if (!sid || typeof msg.itemId !== 'string' || typeof msg.delta !== 'string') return;
+          timelineStore.applyDelta(sid, {
+            itemId: msg.itemId,
+            position: typeof msg.position === 'number' && msg.position > 0 ? msg.position : undefined,
+            delta: msg.delta,
+            timestamp: typeof msg.timestamp === 'string' ? msg.timestamp : new Date().toISOString(),
+            model: typeof msg.model === 'string' ? msg.model : undefined,
+            seq: typeof msg.seq === 'number' ? msg.seq : 0,
+            revision: typeof msg.revision === 'number' ? msg.revision : 1,
+          });
+          return;
+        }
+
+        case 'timeline_reset': {
+          if (!sid || !msg.snapshot || typeof msg.snapshot !== 'object') return;
+          const snapshot = msg.snapshot as TimelineSnapshot;
+          timelineStore.applyReset(sid, snapshot);
+          if (sid === activeViewSessionId && snapshot.tokenUsage !== undefined) {
+            setTokenBudget((snapshot.tokenUsage as Record<string, unknown> | null) ?? null);
           }
-          if (sid) {
-            flushStreams(sid);
-            if (msg.isProcessing === false) sessionStore.finalizeStreaming(sid);
-            sessionStore.settleReplay?.(sid);
+          if (getSessionActivity?.(sid)?.background) {
+            reportRemainingBackgroundWork(sid);
           }
-          if (sid && typeof msg.cursor === 'number') lastSeqRef.current.set(sid, Math.max(lastSeqRef.current.get(sid) ?? 0, msg.cursor));
           return;
         }
 
         case 'chat_subscribed': {
-          // Ack for chat.subscribe: authoritative processing state plus any
-          // pending tool-permission prompts for the run.
           if (!sid) return;
-          if (msg.resetCursor) { lastSeqRef.current.set(sid, 0); replayBuffers.current.delete(sid); }
-          if (msg.historyRequired && sid === activeViewSessionId) void requestLatestMessages(sid, isActiveRef.current);
+          const serverRev = typeof msg.revision === 'number' ? msg.revision : null;
+          const serverSeq = typeof msg.seq === 'number' ? msg.seq : null;
+          const currentSlot = timelineStore.getSlotSnapshot(sid);
+          const alreadyCaughtUp = Boolean(
+            currentSlot?.loaded
+            && serverRev !== null
+            && currentSlot.revision === serverRev
+            && (serverSeq === null || currentSlot.seq >= serverSeq),
+          );
+          if (msg.resyncRequired && !alreadyCaughtUp && sid === activeViewSessionId && isActiveRef.current) {
+            void timelineStore.fetchLatest(sid).then((slot) => {
+              if (activeViewSessionIdRef.current === sid && slot.tokenUsage !== undefined) {
+                setTokenBudget((slot.tokenUsage as Record<string, unknown> | null) ?? null);
+              }
+            });
+          }
+
+          if (sid === activeViewSessionId && msg.tokenUsage !== undefined) {
+            setTokenBudget((msg.tokenUsage as Record<string, unknown> | null) ?? null);
+          }
 
           if (msg.isProcessing) {
             onSessionProcessing?.(sid);
           } else {
-            // Idle ack: ignore it if a newer request started after the
-            // subscribe was sent — the ack describes the older state.
             onSessionIdle?.(sid, {
               ifStartedBefore: statusCheckSentAtRef.current.get(sid),
             });
           }
 
-          const isViewedSession = sid === activeViewSessionId;
-          if (isViewedSession && Array.isArray(msg.pendingPermissions)) {
-            const nextPendingPermissionRequests = msg.pendingPermissions as PendingPermissionRequest[];
-            const hadActionablePermissionRequests = hasActionablePermissionRequests(pendingPermissionRequestsRef.current);
-            const hasPendingActionablePermissionRequests = hasActionablePermissionRequests(nextPendingPermissionRequests);
-
-            pendingPermissionRequestsRef.current = nextPendingPermissionRequests;
-            setPendingPermissionRequests(nextPendingPermissionRequests);
-
-            if (hasPendingActionablePermissionRequests && !hadActionablePermissionRequests) {
+          if (sid === activeViewSessionId && Array.isArray(msg.pendingPermissions)) {
+            const nextPending = msg.pendingPermissions as PendingPermissionRequest[];
+            const hadActionable = hasActionablePermissionRequests(pendingPermissionRequestsRef.current);
+            const hasActionable = hasActionablePermissionRequests(nextPending);
+            pendingPermissionRequestsRef.current = nextPending;
+            setPendingPermissionRequests(nextPending);
+            if (hasActionable && !hadActionable) {
               void playNotificationSound();
             }
           }
           return;
         }
 
-        case 'protocol_error': {
-          console.error('[Chat] Protocol error:', msg.code, msg.error);
-          // The ✕ on a task whose end never reached this client (its process
-          // went away, say): settle its card and chip instead of reporting a
-          // failure the user can do nothing about.
-          if (sid && msg.code === 'NO_SUCH_TASK' && typeof msg.taskId === 'string') {
-            const rows = normalizedToChatMessages(sessionStore.getMessages(sid))
-              .filter((message) => readBackgroundTaskId(message) === msg.taskId);
-            // A resumed agent can name the task on more than one running row.
-            const launches = listRunningBackgroundLaunches(rows);
-            for (const launch of launches) {
-              handleEvent({
-                kind: 'task_status',
-                event: 'updated',
-                id: `task_gone_${launch.toolId}`,
-                sessionId: sid,
-                provider,
-                timestamp: new Date().toISOString(),
-                taskId: msg.taskId,
-                toolUseId: launch.toolId,
-                status: 'stopped',
-              });
-            }
-            if (launches.length > 0) {
-              return;
-            }
-            // Its end arrived before the refusal: the card has settled already.
-            if (rows.some((message) => {
-              const status = readBackgroundTaskStatus(message);
-              return status !== undefined && status !== 'running';
-            })) {
-              return;
-            }
-          }
-          if (sid) {
-            // Surface the failure in the conversation and stop the spinner —
-            // the run never started (or was rejected), so no `complete` follows.
-            // A refused stop request is not about the run: the task had
-            // already settled, and idling here would drop a response in
-            // flight on that session.
-            if (msg.code !== 'NO_SUCH_TASK' && msg.code !== 'TASK_ID_REQUIRED') {
-              onSessionIdle?.(sid);
-            }
-            sessionStore.appendRealtime(sid, {
-              id: `protocol_error_${Date.now()}`,
-              sessionId: sid,
-              timestamp: new Date().toISOString(),
-              provider,
-              kind: 'error',
-              content: String(msg.error || 'Request failed'),
-            } as NormalizedMessage);
-          }
-          return;
-        }
-
-        // Sidebar/global events — owned by useProjectsState.
-        case 'session_upserted':
-        case 'loading_progress':
-        // Owned by useScheduledMessages, which reads the composer banner's
-        // list again. Not a transcript row.
-        case 'scheduled_messages_changed':
-          return;
-
-        default:
-          break;
-      }
-
-      /* -------------------------------------------------------------- */
-      /*  Provider NormalizedMessage handling                            */
-      /* -------------------------------------------------------------- */
-
-      // Coalesce rendering, never transport: every frame is received and each
-      // item's latest snapshot is flushed independently, including hidden sessions.
-      if (msg.kind === 'stream_delta') {
-        if (!sid || !msg.content || msg.parentToolUseId) return;
-        const key = `${sid}:${msg.messageKey || 'legacy'}`;
-        const content = msg.streamSnapshot ? String(msg.content) : (legacyStreams.current.get(key) || '') + String(msg.content);
-        if (!msg.messageKey && !legacyStreamIds.current.has(sid)) legacyStreamIds.current.set(sid, `legacy:${sid}:${msg.id || Date.now()}`);
-        const messageKey = typeof msg.messageKey === 'string' ? msg.messageKey : legacyStreamIds.current.get(sid)!;
-        legacyStreams.current.set(key, content);
-        pendingStreams.current.set(key, { ...msg, id: messageKey, sessionId: sid,
-          messageKey, provider: msg.provider || provider,
-          streamSnapshot: true, content } as NormalizedMessage);
-        if (!streamFlushTimer.current) streamFlushTimer.current = setTimeout(() => {
-          streamFlushTimer.current = null;
-          flushStreams();
-        }, 50);
-        return;
-      }
-      if (sid) flushStreams(sid);
-      if (msg.kind === 'stream_end') {
-        if (sid && !msg.messageKey) sessionStore.finalizeStreaming(sid);
-        if (sid) { legacyStreams.current.delete(`${sid}:${msg.messageKey || 'legacy'}`); legacyStreamIds.current.delete(sid); }
-        return;
-      }
-      if (sid && msg.kind === 'text') legacyStreams.current.delete(`${sid}:${msg.messageKey || 'legacy'}`);
-
-      // --- All other messages: route to store ---
-      const shouldPersist =
-        msg.kind !== 'complete'
-        && msg.kind !== 'status'
-        && msg.kind !== 'permission_request'
-        && msg.kind !== 'permission_resolved'
-        && msg.kind !== 'permission_cancelled';
-
-      if (sid && shouldPersist) {
-        sessionStore.appendRealtime(sid, msg as unknown as NormalizedMessage);
-      }
-
-      // --- UI side effects for specific kinds ---
-      switch (msg.kind) {
         case 'complete': {
           if (sid) {
-            sessionStore.finalizeStreaming(sid);
-            legacyStreamIds.current.delete(sid);
-            for (const key of legacyStreams.current.keys()) if (key.startsWith(`${sid}:`)) legacyStreams.current.delete(key);
+            timelineStore.finalizeStreaming(sid);
           }
-
-          // `complete` is the unified terminal event — every provider run ends
-          // with exactly one, regardless of success, failure, or abort. The
-          // indicator derives from the processing map, so the entry changes
-          // immediately and atomically: a turn that ended with tasks still
-          // running leaves the session as background work — the CLI is held
-          // open for them — and any other leaves it idle. An abort releases
-          // the CLI and takes that work down with it.
           if (sid && !msg.aborted) {
             reportRemainingBackgroundWork(sid);
           } else {
@@ -360,142 +190,150 @@ export function useChatRealtimeHandlers({
             pendingPermissionRequestsRef.current = [];
             setPendingPermissionRequests([]);
           }
-
-          if (msg.aborted) {
-            // Abort was requested — the complete event confirms it. No
-            // further UI action is needed beyond clearing the entry above.
-            break;
-          }
-
-          // Celebrate only successful runs (failed runs end with success: false).
-          if (msg.success !== false && !msg.isReplay) {
+          if (!msg.aborted && msg.success !== false) {
             showCompletionTitleIndicator();
             void playChatCompletionSound();
           }
-
-          // The session id is stable for the whole conversation (allocated
-          // before the first send), so the only follow-up is syncing the
-          // viewed conversation with the now-persisted transcript.
-          if (sid && sid === activeViewSessionId) {
-            void requestLatestMessages(sid, isActiveRef.current);
-          }
-
-          break;
+          return;
         }
 
-        // 'error' is an informational message row, not a terminal event —
-        // providers emit it for mid-run stderr output too. Run teardown is
-        // always signalled by the unified 'complete' that follows.
-
         case 'permission_request': {
-          if (!msg.requestId) break;
+          if (!msg.requestId) return;
           if (isActionablePermissionRequest({ toolName: msg.toolName })) {
             void playNotificationSound();
           }
-
           if (sid === activeViewSessionId) {
-            const previousPendingPermissionRequests = pendingPermissionRequestsRef.current;
-            if (!previousPendingPermissionRequests.some((request) => request.requestId === msg.requestId)) {
-              const nextPendingPermissionRequests = [...previousPendingPermissionRequests, {
-                requestId: msg.requestId as string,
-                toolName: (msg.toolName as string) || 'UnknownTool',
+            const prev = pendingPermissionRequestsRef.current;
+            if (!prev.some((request) => request.requestId === msg.requestId)) {
+              const next = [...prev, {
+                requestId: String(msg.requestId),
+                toolName: String(msg.toolName || 'UnknownTool'),
                 input: msg.input,
                 context: msg.context,
                 sessionId: sid || null,
                 receivedAt: new Date(),
               }];
-
-              pendingPermissionRequestsRef.current = nextPendingPermissionRequests;
-              setPendingPermissionRequests(nextPendingPermissionRequests);
+              pendingPermissionRequestsRef.current = next;
+              setPendingPermissionRequests(next);
             }
           }
-          if (sid) {
-            onSessionProcessing?.(sid);
-          }
-          break;
+          if (sid) onSessionProcessing?.(sid);
+          return;
         }
 
-        // `permission_resolved` arrives when any client answers the prompt: it
-        // retracts a replayed `permission_request` after a mid-run refresh and
-        // clears the prompt in other tabs watching the same run.
         case 'permission_resolved':
         case 'permission_cancelled': {
           if (msg.requestId && sid === activeViewSessionId) {
-            const nextPendingPermissionRequests = pendingPermissionRequestsRef.current.filter(
-              (request: PendingPermissionRequest) => request.requestId !== msg.requestId,
+            const next = pendingPermissionRequestsRef.current.filter(
+              (request) => request.requestId !== msg.requestId,
             );
-
-            pendingPermissionRequestsRef.current = nextPendingPermissionRequests;
-            setPendingPermissionRequests(nextPendingPermissionRequests);
+            pendingPermissionRequestsRef.current = next;
+            setPendingPermissionRequests(next);
           }
-          break;
+          return;
         }
 
         case 'status': {
-          if (msg.historyChanged && sid && sid === activeViewSessionId) void requestLatestMessages(sid, isActiveRef.current);
           if (msg.text === 'token_budget' && msg.tokenBudget) {
-            // The counter shows the viewed session's context; budgets from
-            // other concurrently running sessions must not overwrite it.
+            if (sid) timelineStore.updateTokenUsage(sid, msg.tokenBudget);
             if (sid === activeViewSessionId) {
               setTokenBudget(msg.tokenBudget as Record<string, unknown>);
             }
           } else if (msg.text && sid) {
             onSessionProcessing?.(sid, {
-              statusText: msg.text as string,
+              statusText: String(msg.text),
               canInterrupt: msg.canInterrupt !== false,
             });
           }
-          break;
+          return;
         }
 
-        case 'task_status': {
-          // A task's notification, or the patch that killed it, can leave a
-          // session that was only doing background work with nothing left
-          // to do. A turn in flight is left alone: its `complete` reports.
+        case 'protocol_error': {
+          console.error('[Chat] Protocol error:', msg.code, msg.error);
+          if (sid && msg.code === 'NO_SUCH_TASK' && typeof msg.taskId === 'string') {
+            const items = timelineStore.getItems(sid);
+            const matching = items.filter((item) => readBackgroundTaskId(item) === msg.taskId);
+            const launches = listRunningBackgroundLaunches(matching);
+            const slot = timelineStore.getSlotSnapshot(sid);
+            for (const launch of launches) {
+              timelineStore.applyUpsert(
+                sid,
+                {
+                  ...launch,
+                  taskStatus: {
+                    ...(launch.taskStatus ?? { status: 'stopped' }),
+                    taskId: msg.taskId,
+                    status: 'stopped',
+                  },
+                },
+                slot?.seq ?? 0,
+                slot?.revision ?? 1,
+              );
+            }
+            if (launches.length > 0 && getSessionActivity?.(sid)?.background) {
+              reportRemainingBackgroundWork(sid);
+            }
+            if (
+              launches.length > 0
+              || matching.some((item) => {
+                const status = readBackgroundTaskStatus(item);
+                return status !== undefined && status !== 'running';
+              })
+            ) {
+              return;
+            }
+          }
+          if (sid) {
+            if (msg.code !== 'NO_SUCH_TASK' && msg.code !== 'TASK_ID_REQUIRED') {
+              onSessionIdle?.(sid);
+            }
+            timelineStore.addLocalItem(sid, {
+              id: `protocol_error_${Date.now()}`,
+              kind: 'error',
+              timestamp: new Date().toISOString(),
+              content: String(msg.error || 'Request failed'),
+            });
+          }
+          return;
+        }
+
+        case 'session_upserted': {
+          // External CLI / shell writes update disk transcripts and broadcast
+          // `session_upserted` without a live WebSocket run. Refresh the open,
+          // idle session from `/timeline` so external edits appear automatically.
           if (
             sid
-            && (msg.event === 'notification' || msg.event === 'updated')
-            && getSessionActivity?.(sid)?.background
+            && sid === activeViewSessionId
+            && isActiveRef.current
+            && !getSessionActivity?.(sid)
           ) {
-            reportRemainingBackgroundWork(sid);
+            void timelineStore.fetchLatest(sid).then((slot) => {
+              if (activeViewSessionIdRef.current === sid && slot.tokenUsage !== undefined) {
+                setTokenBudget((slot.tokenUsage as Record<string, unknown> | null) ?? null);
+              }
+            });
           }
-          // The notification carries only a summary; the task's actual result
-          // is folded onto its card by the history reader, so a card that
-          // just settled live shows it only after a sync — the same sync a
-          // turn's `complete` triggers. Without it the result waited for a
-          // manual reload.
-          if (sid && sid === activeViewSessionId && msg.event === 'notification') {
-            void requestLatestMessages(sid, isActiveRef.current);
-          }
-          break;
+          return;
         }
-
-        // text, tool_use, tool_result, thinking, task_notification
-        // → already routed to store above, no UI side effects needed
+        case 'loading_progress':
+        case 'scheduled_messages_changed':
+        case 'chat_pong':
         default:
-          break;
+          return;
       }
     };
 
     return subscribe(handleEvent);
   }, [
     subscribe,
-    provider,
-    selectedSession,
-    currentSessionId,
     setTokenBudget,
-    pendingPermissionRequests,
     setPendingPermissionRequests,
-
-
-    lastSeqRef,
     statusCheckSentAtRef,
     onSessionProcessing,
     onSessionIdle,
     onSessionBackground,
     getSessionActivity,
     onWebSocketReconnect,
-    requestLatestMessages,
-    sessionStore,
+    timelineStore,
   ]);
 }

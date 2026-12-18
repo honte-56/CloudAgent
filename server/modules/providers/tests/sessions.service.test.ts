@@ -190,30 +190,26 @@ test('history pages are sliced from the cached full transcript and see appended 
         transcriptPath,
       );
 
-      const page = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 0 });
-      assert.equal(page.total, 4);
-      assert.equal(page.hasMore, true);
-      assert.deepEqual(page.messages.map((message) => message.content), ['two', 'reply two']);
+      const initial = await sessionsService.fetchTimeline(sessionId);
+      assert.equal(initial.total, 4);
+      assert.equal(initial.hasMore, false);
+      assert.deepEqual(initial.items.map((item) => item.content), ['one', 'reply one', 'two', 'reply two']);
 
-      // A row appended after the page was cached must appear on the next read.
+      // A row appended to the transcript file is picked up on the next timeline sync.
       await appendFile(
         transcriptPath,
         `${JSON.stringify(claudeTextRow(sessionId, 'user', 'three', 4))}\n`,
         'utf8',
       );
-      const refreshed = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 0 });
+      const refreshed = await sessionsService.fetchTimeline(sessionId);
       assert.equal(refreshed.total, 5);
-      assert.deepEqual(refreshed.messages.map((message) => message.content), ['reply two', 'three']);
+      assert.deepEqual(refreshed.items.map((item) => item.content), ['one', 'reply one', 'two', 'reply two', 'three']);
 
-      const cursorPage = await sessionsService.fetchHistory(sessionId, { limit: 2, before: page.oldestCursor });
-      assert.deepEqual(cursorPage.messages.map(message => message.content), ['one', 'reply one']);
-      assert.equal(cursorPage.hasMore, false);
-      await assert.rejects(sessionsService.fetchHistory(sessionId, { limit: 2, before: 'removed-row' }), /History changed/);
-
-      // An older page keeps the tail-offset contract while served from cache.
-      const older = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 2 });
-      assert.deepEqual(older.messages.map((message) => message.content), ['reply one', 'two']);
-      assert.equal(older.hasMore, true);
+      // Cursor paging reads strictly older positions without duplicating newer items.
+      const beforePos = refreshed.items[2]!.position;
+      const older = await sessionsService.fetchTimeline(sessionId, { before: beforePos });
+      assert.deepEqual(older.items.map((item) => item.content), ['one', 'reply one']);
+      assert.equal(older.hasMore, false);
     });
   } finally {
     await rm(transcriptDirectory, { recursive: true, force: true });

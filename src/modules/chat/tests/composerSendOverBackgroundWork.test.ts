@@ -51,7 +51,7 @@ const submit = async (processingSessions: SessionActivityMap) => {
       tokenBudget: null,
       sendMessage: (message) => { sent.push(message as { type: string }); },
       scrollToBottom: () => undefined,
-      addMessage: () => undefined,
+      addLocalItem: () => undefined,
       setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
     }),

@@ -102,12 +102,10 @@ export const summarizeDiff = (diffLines: DiffLine[]): DiffStats => {
 };
 
 /**
- * Reads a tool call's arguments off a `ChatMessage`.
+ * Reads a tool call's arguments off a `TimelineItem`.
  *
- * `normalizedToChatMessages` serializes `toolInput` to a JSON string on every
- * row (`useChatMessages.ts`), so anything reading it has to parse first.
- * `ToolRenderer` did that inline and the tool-group header did not, which is
- * why per-card diff stats rendered and the group total silently did not.
+ * Tool inputs can arrive either as structured objects or as serialized JSON
+ * strings depending on the provider, so callers parse through one helper.
  */
 export const parseToolPayload = (payload: unknown): unknown => {
   if (typeof payload !== 'string') {

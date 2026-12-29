@@ -163,6 +163,28 @@ test('parseClaudeRateLimitEvent maps unifiedWindows fractions and single-window 
     ['five_hour', 23],
     ['weekly', 45],
   ]);
+
+  // Over-limit ratios (> 1.0) and rejected windows must clamp to 100%, never 1%.
+  const exhausted = parseClaudeRateLimitEvent({
+    status: 'rejected',
+    unifiedWindows: {
+      five_hour: { utilization: 1.02, resetsAt: Math.floor(NOW / 1000) + 3600, status: 'rejected' },
+      seven_day: { utilization: 0.14, resetsAt: Math.floor(NOW / 1000) + 86_400, status: 'allowed' },
+    },
+  }, NOW);
+  assert.deepEqual(exhausted.map((w) => [w.id, w.usedPercent]), [
+    ['five_hour', 100],
+    ['weekly', 14],
+  ]);
+
+  const rejectedWithoutUtilization = parseClaudeRateLimitEvent({
+    status: 'rejected',
+    rateLimitType: 'five_hour',
+    resetsAt: Math.floor(NOW / 1000) + 3600,
+  }, NOW);
+  assert.deepEqual(rejectedWithoutUtilization.map((w) => [w.id, w.usedPercent]), [
+    ['five_hour', 100],
+  ]);
 });
 
 test('Claude falls back to recorded rate_limit_event snapshot when CLI usage is unavailable', async () => {

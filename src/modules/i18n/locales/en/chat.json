@@ -491,6 +491,7 @@
     "ago": "{{duration}} ago",
     "updatedLive": "Updated just now",
     "updatedFromSession": "From the last Codex session, {{duration}}",
+    "updatedFromClaudeSession": "From the last Claude session, {{duration}}",
     "status": {
       "timeout": "Usage query timed out. Please retry.",
       "unauthenticated": "No subscription login was found on this server.",

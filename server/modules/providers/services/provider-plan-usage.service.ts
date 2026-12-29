@@ -234,14 +234,17 @@ export function parseClaudeUsageBody(body: unknown, nowMs: number): PlanUsageWin
   return windows;
 }
 
-function normalizeClaudeRateLimitPercent(value: unknown): number | null {
+function normalizeClaudeRateLimitPercent(value: unknown, status?: unknown): number | null {
+  if (status === 'rejected') {
+    return 100;
+  }
   const raw = readFiniteNumber(value);
   if (raw === null || raw < 0) {
     return null;
   }
-  // Anthropic's unified rate-limit headers report utilization as a 0..1 fraction.
-  const percent = raw <= 1 ? raw * 100 : raw;
-  return Math.round(clampPercent(percent) * 10) / 10;
+  // Anthropic's unified rate-limit headers always report utilization as a
+  // 0..1+ ratio (e.g. 0.14 = 14%, 1.02 = 102% when the window is exhausted).
+  return Math.round(clampPercent(raw * 100) * 10) / 10;
 }
 
 function normalizeClaudeRateLimitReset(value: unknown): string | null {
@@ -291,7 +294,7 @@ export function parseClaudeRateLimitEvent(
       if (!entry || typeof entry !== 'object') {
         continue;
       }
-      const usedPercent = normalizeClaudeRateLimitPercent((entry as AnyRecord).utilization);
+      const usedPercent = normalizeClaudeRateLimitPercent((entry as AnyRecord).utilization, (entry as AnyRecord).status);
       if (usedPercent === null) {
         continue;
       }
@@ -313,7 +316,7 @@ export function parseClaudeRateLimitEvent(
   // Fallback for single-window rate_limit_event payloads without unifiedWindows.
   const rateLimitType = typeof record.rateLimitType === 'string' ? record.rateLimitType : null;
   const matchedDefinition = rateLimitType ? CLAUDE_WINDOWS.find((item) => item.key === rateLimitType) : null;
-  const usedPercent = normalizeClaudeRateLimitPercent(record.utilization);
+  const usedPercent = normalizeClaudeRateLimitPercent(record.utilization, record.status);
   if (!matchedDefinition || usedPercent === null) {
     return [];
   }

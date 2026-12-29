@@ -410,6 +410,7 @@
     "ago": "{{duration}}前",
     "updatedLive": "剛剛更新",
     "updatedFromSession": "來自最近一次 Codex 工作階段，{{duration}}",
+    "updatedFromClaudeSession": "來自最近一次 Claude 工作階段，{{duration}}",
     "status": {
       "timeout": "用量查詢逾時，請重試。",
       "unauthenticated": "伺服器上未找到訂閱登入資訊。",

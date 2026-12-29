@@ -279,3 +279,18 @@ it('passes allowProbeFallback to Claude planUsage only when enabled in preferenc
     writeUserPreference('uiPreferences', { claudeUsageProbeFallback: false });
   }
 });
+
+it('labels Claude session-log snapshots with Claude instead of Codex', async () => {
+  planUsage.mockResolvedValue(respond({
+    provider: 'claude',
+    status: 'ok',
+    planName: null,
+    credits: null,
+    windows: [{ id: 'five_hour', usedPercent: 100, windowMinutes: 300, resetsAt: new Date(Date.now() + 3600000).toISOString() }],
+    source: 'session-log',
+    fetchedAt: new Date().toISOString(),
+  }));
+  render(<PlanUsageSection provider="claude" />);
+  await waitFor(() => assert.ok(screen.getByText(/planUsage\.updatedFromClaudeSession/)));
+  assert.equal(screen.queryByText(/planUsage\.updatedFromSession/), null);
+});

@@ -280,7 +280,12 @@ export default function PlanUsageSection({ provider }: PlanUsageSectionProps) {
                   { duration: fetchedAgeText },
                 )
                 : data.source === 'session-log'
-                ? t('planUsage.updatedFromSession', { duration: fetchedAgeText })
+                ? t(
+                  provider === 'claude'
+                    ? 'planUsage.updatedFromClaudeSession'
+                    : 'planUsage.updatedFromSession',
+                  { duration: fetchedAgeText },
+                )
                 : t('planUsage.updatedLive')}
             </p>
           )}

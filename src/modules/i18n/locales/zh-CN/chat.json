@@ -432,6 +432,7 @@
     "ago": "{{duration}}前",
     "updatedLive": "刚刚更新",
     "updatedFromSession": "来自最近一次 Codex 会话,{{duration}}",
+    "updatedFromClaudeSession": "来自最近一次 Claude 会话，{{duration}}",
     "status": {
       "timeout": "用量查询超时，请重试。",
       "unauthenticated": "服务器上未找到订阅登录信息。",
